@@ -1,153 +1,366 @@
-# GoHttp - 高性能 Node.js 网络请求库
+# GoHttp - Node.js 的 HTTP/1.1 与 HTTP/2 客户端
 
-**GoHttp** 是一个专为生产环境设计的 Node.js HTTP/1.1 和 HTTP/2 客户端库。它专注于**低内存占用**、**流式 I/O** 和**高并发性能**。
-
-内置了三款强大的命令行工具（`httpcmd`, `httpbench`, `httpab`），覆盖了从接口调试到大规模压力测试的全场景需求。
+**GoHttp** 是 Node.js 的 HTTP/1.1 和 HTTP/2 客户端库，侧重流式传输（文件上传下载、SSE）、连接复用，以及在两种协议下保持一致的 API。附带三个命令行工具（`httpcmd`、`httpbench`、`httpab`），用于接口调试和压力测试。
 
 ## 🚀 核心特性
 
-*   **双协议支持**：无缝支持 HTTP/1.1 (Agent 复用) 和 HTTP/2 (Session 复用)。
-*   **零内存积压**：文件上传和下载采用全链路流式（Streaming）处理，GB 级文件传输内存占用仅 MB 级。
-*   **连接池管理**：内置智能 Agent 管理，解决高并发下的端口耗尽和握手开销问题。
-*   **安全性**：支持 HTTPS 证书配置，提供安全的忽略证书模式（不污染全局环境）。
-*   **工程化 CLI**：开箱即用的调试与压测工具箱。
+*   **HTTP/1.1 与 HTTP/2**：HTTP/1.1 复用 keep-alive 连接；HTTP/2 使用一条持久、自动重连、支持多路复用的会话。
+*   **流式上传与下载**：文件直接从磁盘读取、写入磁盘，内存占用不随文件大小增长。
+*   **SSE（Server-Sent Events）**：逐块接收响应，可选用 `SSEParser` 解析为事件。
+*   **TLS 选项**：可按实例或按请求跳过服务端证书校验；HTTP/1.1 支持客户端证书（双向认证）。
+*   **命令行工具**：`httpcmd`（调试）、`httpbench` 和 `httpab`（压测）。
 
 ---
 
 ## 📦 安装与引入
 
-
-**安装**
-
 ```
 npm i gohttp
 ```
 
+```javascript
+const {
+  hcli,          // 开箱即用的 HTTP/1.1 客户端（默认配置）
+  GoHttp,        // HTTP/1.1 客户端类
+  http2Connect,  // 创建 HTTP/2 客户端：http2Connect(url, options)
+  GoHttp2,       // HTTP/2 客户端类
+  h2cli,         // { connect }，等同于 http2Connect
+  SSEParser      // 可选的 SSE 解析辅助类
+} = require('gohttp');
+```
+
+### 快速上手
 
 ```javascript
-const { 
-  hcli,          // HTTP/1.1 默认实例
-  http2Connect,  // HTTP/2 连接工厂
-  h2cli,         // HTTP/2 辅助实例
-  GoHttp,        // HTTP/1.1 类
-  GoHttp2,       // HTTP/2 类
-  SSEParser      // 可选的 SSE 解析辅助类
-} = require('./index.js');
+// HTTP/1.1：每次调用传完整 URL
+const res = await hcli.get('https://api.example.com/users', { query: { page: 1 } });
+if (res.ok) console.log(res.json());
+
+// HTTP/2：先建立连接，之后只传路径
+const client = http2Connect('https://api.example.com');
+try {
+  const r = await client.post({ path: '/login', body: { user: 'admin', pass: '123' } });
+  console.log(r.status, r.json());
+} finally {
+  client.close();   // HTTP/2 客户端不关闭，进程不会退出
+}
 ```
 
 ---
 
-## 📖 库 API 使用指南
+## 📖 HTTP/1.1 客户端
 
-### 1. HTTP/1.1 请求 (hcli)
+`hcli` 是使用默认配置的共享实例。需要不同的 TLS 配置时，用 `new GoHttp(options)` 创建自己的实例（见 [HTTPS 与证书](#-https-与证书)）。
 
-适用于常规 REST API 调用。
+### 发起请求
 
 ```javascript
-// GET 请求
-const res = await hcli.get('https://api.example.com/users?id=1');
+await hcli.get(url, options);
+await hcli.post(url, options);
+await hcli.put(url, options);
+await hcli.patch(url, options);
+await hcli.delete(url, options);
+await hcli.options(url, options);
+await hcli.request(url, { method: 'GET', ...options });   // 通用写法
+```
+
+`url` 可以是：
+
+*   完整的 URL 字符串：`'https://api.example.com/users?id=1'`。
+*   Unix Socket URL：`'unix:/var/run/app.sock/api/ping'`（`.sock` 之后的部分是请求路径）。
+*   Node.js `http.request` 选项对象（`{ protocol: 'https:', hostname, port, path }`）。注意**不支持** `{ url: '...' }` 这种写法：URL 一定要作为第一个参数传入。
+
+```javascript
+// 带查询参数和请求头的 GET
+const res = await hcli.get('https://api.example.com/search', {
+  query: { q: 'gohttp', page: 2 },          // 追加到 URL，与已有的查询字符串合并
+  headers: { Authorization: 'Bearer xxx' }
+});
 console.log(res.status, res.json());
 
-// POST JSON
-await hcli.post({
-  url: 'https://api.example.com/login',
-  body: { user: 'admin', pass: '123' } // 自动设置 Content-Type: application/json
-});
+// POST JSON（自动设置 Content-Type: application/json）
+await hcli.post('https://api.example.com/login', { body: { user: 'admin', pass: '123' } });
 
-// 文件上传 (自动流式处理，支持 Multipart)
-await hcli.up({
-  url: 'https://api.example.com/upload',
-  file: './video.mp4',
-  name: 'file' // 表单字段名，默认 'file'
-});
-
-// 文件下载 (流式写入磁盘)
-await hcli.download({
-  url: 'https://cdn.example.com/image.png',
-  dir: './downloads',
-  progress: true // 显示进度条
+// POST 表单
+await hcli.post('https://api.example.com/form', {
+  headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  body: { name: 'gohttp', lang: 'js' }
 });
 ```
 
-### 2. HTTP/2 请求 (http2Connect)
+### 请求选项
 
-适用于需要长连接、多路复用的高性能场景。
+| 选项 | 类型 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `headers` | Object | `{}` | 请求头 |
+| `query` | Object \| String | - | 查询参数，追加到 URL |
+| `body` | Object \| String | - | 请求体，仅 `POST` / `PUT` / `PATCH` / `DELETE` 会发送，规则见下表 |
+| `rawBody` | Buffer \| String | - | 原样发送，不会自动设置 `Content-Type`，发送二进制数据请用它 |
+| `timeout` | Number | `35000` | 超时（毫秒），指这么长时间没有收到数据；`0` 表示不限制 |
+| `rejectUnauthorized` | Boolean | - | `false` 表示本次请求跳过服务端证书校验 |
+| `sseCallback` | Function | - | 以流的方式接收响应，见 [SSE](#-sse-流式接收与-sseparser) |
+| `sse` | Boolean | - | 让 `text/plain` 响应也按 SSE 流处理 |
+| `encoding` | String | - | 流数据块以及 `res.text()` / `res.json()` 的解码方式，见 [SSE](#-sse-流式接收与-sseparser) |
+
+其余选项会原样传给 Node.js 的 `http.request` / `https.request`（例如 `agent`、`ca`，以及 PEM `Buffer` 形式的 `cert` / `key`）。
+
+**`body` 的发送规则**
+
+| `body` | 实际发送 |
+| :--- | :--- |
+| Object | JSON。未设置 `Content-Type` 时自动加上 `application/json` |
+| Object + `content-type: application/x-www-form-urlencoded` | URL 编码的表单 |
+| String | 原样发送字符串（不会自动加 `Content-Type`） |
+| Buffer | HTTP/1.1 下**不要把 Buffer 传给 `body`**，它会被序列化成 JSON。请改用 `rawBody` |
+
+### 响应对象
 
 ```javascript
-// 1. 建立连接 (Session)
-const client = http2Connect('https://http2.golang.org', {
-  keepalive: true,
-  verifyCert: false
+const res = await hcli.get(url);
+```
+
+| 属性 | 说明 |
+| :--- | :--- |
+| `status` | HTTP 状态码 |
+| `ok` | 状态码为 200-399 时为 `true`。`4xx` / `5xx` **不会抛异常**，请检查 `ok` 或 `status` |
+| `headers` | 响应头（Node.js 的 `res.headers`） |
+| `data` | 响应体，`Buffer` |
+| `length` | 响应体字节数 |
+| `text(encoding)` | 响应体字符串，`encoding` 默认取请求的 `encoding` 选项，再默认 `'utf8'` |
+| `json(encoding)` | 对 `text()` 做 `JSON.parse`，响应体不是合法 JSON 时会抛出异常 |
+| `blob()` | 等同于 `data` |
+| `timeout` | 请求超时时为 `true`（此时 `ok` 为 `false`，`status` 为 `0`） |
+| `error` | 正常响应时为 `null` |
+
+响应体超过 100 MB 会以 `Response body too large` 拒绝；大文件请使用 [`download`](#下载)。
+
+### 上传
+
+文件以 `multipart/form-data` 从磁盘流式发送，MIME 类型按文件扩展名推断（无法识别时为 `application/octet-stream`）。`upload` 固定使用 `POST`。
+
+```javascript
+// 单个文件；name 是表单字段名（默认 "file"）
+await hcli.up('https://api.example.com/upload', { file: './video.mp4', name: 'file' });
+
+// 多个文件加额外表单字段
+await hcli.upload('https://api.example.com/upload', {
+  files: { photos: ['./a.jpg', './b.jpg'], doc: './c.pdf' },   // 字段名 -> 路径或路径数组
+  form: { title: 'holiday' }
 });
+```
 
+### 下载
+
+```javascript
+await hcli.download('https://cdn.example.com/files/report.pdf', {
+  dir: './downloads',     // 保存目录，不存在会自动创建（默认 "./"）
+  progress: true          // 打印下载百分比（需要响应带 Content-Length）
+});
+```
+
+*   文件名取自 `Content-Disposition` 响应头，没有则用 MD5 作为文件名。文件已存在时不会覆盖，而是加上 `<时间戳>-` 前缀。
+*   Promise 完成时的值是 `true`（不返回保存路径）；状态码 `>= 400` 时以 `Download failed: <状态码>` 拒绝。
+
+### 基础地址客户端：`connect`
+
+`hcli.connect(baseUrl)` 返回绑定了主机和路径前缀的小客户端，请求参数是 `{ path, query, headers, body, ... }` 对象。
+
+```javascript
+const api = hcli.connect('https://api.example.com/v1');
+api.setHeader('Authorization', 'Bearer xxx');
+
+const list = await api.get({ path: '/users', query: { page: 1 } });   // GET /v1/users?page=1
+await api.post({ path: '/users', body: { name: 'tom' } });            // POST /v1/users
+```
+
+同样提供 `put`、`patch`、`delete`、`options`、`up`、`upload`、`download`。请求里传 `withoutPrefix: true` 可以不加前缀。
+
+### 转发：`transmit`
+
+`hcli.transmit(url, { method, headers, rawbody, timeout })` 把 `rawbody` 原封不动发出，并返回同样的响应对象，适合做代理转发。
+
+---
+
+## 📖 HTTP/2 客户端
+
+```javascript
+const client = http2Connect('https://api.example.com/v1', { timeout: 20000 });   // 或：new GoHttp2(url, options)
 try {
-  // 2. 发送请求 (复用同一个 TCP 连接)
-  const res1 = await client.get({ path: '/reqinfo' });
-  console.log('Response 1:', res1.text());
-
-  const res2 = await client.post({ 
-    path: '/echo', 
-    body: 'Hello H2' 
-  });
-  console.log('Response 2:', res2.text());
-
+  const res = await client.get({ path: '/users', query: { page: 1 } });
+  console.log(res.status, res.json());
 } finally {
-  // 3. 关闭连接
   client.close();
 }
 ```
 
-### 3. 通用配置选项
+*   客户端创建后立即建立连接，**所有请求共用这一条连接**（多路复用），可以放心并发发送大量请求。
+*   URL 里的路径会作为前缀：`http2Connect('https://host/v1')` 后，`client.get({ path: '/users' })` 请求的是 `/v1/users`。传 `withoutPrefix: true` 可以不加前缀。
+*   一定要调用 `close()`，否则进程不会退出。
+*   连接断开期间发出的请求会等待连接恢复，最多 5 秒，之后以 `Connection timeout or failed` 失败。
 
-无论是 `hcli` 还是 `GoHttp2`，都支持以下核心选项：
+### 客户端选项
 
-| 选项名 | 类型 | 默认值 | 说明 |
+| 选项 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `timeout` | Number | 35000 | 请求超时时间 (毫秒) |
-| `headers` | Object | {} | 自定义请求头 |
-| `verifyCert`| Boolean| true | 是否进行 HTTPS 证书验证，false表示忽略错误 (仅影响当前请求/连接) |
-| `cert` | Path | - | 客户端证书路径 |
-| `key` | Path | - | 客户端私钥路径 |
+| `verifyCert` | Boolean | `true` | `false` 表示整条连接跳过服务端证书校验 |
+| `rejectUnauthorized` | Boolean | `true` | 同上，TLS 层面的写法（`verifyCert: false` 会自动将其设为 `false`） |
+| `timeout` | Number | `35000` | 请求默认超时（毫秒） |
+| `keepalive` | Boolean | `true` | 连接断开后自动重连 |
+| `reconnDelay` | Number | `1000` | 重连前的等待时间（毫秒） |
+| `maxBody` | Number | `209715200` | 响应体上限（字节），超过则以 `Response too large` 拒绝 |
+| `checkServerIdentity` | Function | - | 自定义 TLS 服务端身份校验 |
+| `debug` | Boolean | `false` | 打印连接事件日志 |
 
-### 4. SSE 流式接收与 SSEParser
-
-#### 4.1 接收流：`sseCallback`
-
-给 `hcli`（HTTP/1.1）或 `GoHttp2`（HTTP/2）传入 `sseCallback`，响应体就会按数据块逐块交给回调，而不是缓存到结束：
+### 方法与请求选项
 
 ```javascript
+await client.get({ path, ...options });      // 同类方法：post、put、patch、delete
+await client.request({ method: 'OPTIONS', path });   // 任意方法
+await client.up({ path, file, name });       // 上传单个文件
+await client.upload({ path, files, form });  // 上传多个文件和表单字段
+await client.download({ path, dir, progress });
+client.close();
+```
+
+请求选项都放在同一个对象里：
+
+| 选项 | 说明 |
+| :--- | :--- |
+| `path` | 请求路径（默认 `/`） |
+| `method` | HTTP 方法（便捷方法会自动设置） |
+| `headers`、`query`、`timeout`、`withoutPrefix` | 含义与 HTTP/1.1 相同（`timeout` 默认取客户端的 `timeout`） |
+| `body` | Object -> JSON；String / Buffer -> 原样发送；`content-type: application/x-www-form-urlencoded` + Object -> URL 编码表单 |
+| `rawBody` | Buffer 或 String，原样发送 |
+| `sseCallback`、`sse`、`encoding` | 见 [SSE](#-sse-流式接收与-sseparser) |
+
+`upload`、`up`、`download` 的用法与 HTTP/1.1 对应方法一致（见上文），区别是：`download` 完成时的值是 `{ ok: true, path }`（带保存后的文件路径），状态码 `>= 400` 时以 `Download failed with status: <状态码>` 拒绝。
+
+> HTTP/2 下 `DELETE` 请求不能带请求体（会抛出 `ERR_STREAM_WRITE_AFTER_END`）。
+
+### 响应对象
+
+| 属性 | 说明 |
+| :--- | :--- |
+| `status` | HTTP 状态码 |
+| `ok` | 状态码为 200-399 时为 `true`。`4xx` / `5xx` **不会抛异常** |
+| `headers` | 响应头（名称为小写，包含 `:status` 伪头） |
+| `data` | 响应体，`Buffer` |
+| `text(encoding)`、`json(encoding)`、`blob()` | 与 HTTP/1.1 相同 |
+
+HTTP/2 的响应没有 `length`、`timeout`、`error` 属性。
+
+---
+
+## 🔐 HTTPS 与证书
+
+| 目的 | HTTP/1.1 | HTTP/2 |
+| :--- | :--- | :--- |
+| 跳过服务端证书校验 | 实例级：`new GoHttp({ verifyCert: false })`；单次请求：`rejectUnauthorized: false` | `http2Connect(url, { verifyCert: false })`（对整条连接生效） |
+| 客户端证书（双向认证） | `new GoHttp({ cert: './client.pem', key: './client.key' })`（文件路径）；单次请求可传 PEM `Buffer` 形式的 `cert` / `key` | 不支持 |
+
+```javascript
+const { GoHttp } = require('gohttp');
+
+// 双向认证：证书文件在创建实例时读取一次
+const secure = new GoHttp({ cert: './client.pem', key: './client.key' });
+await secure.get('https://internal.example.com/api');
+
+// 单次请求传 PEM Buffer
+await hcli.get('https://internal.example.com/api', {
+  cert: fs.readFileSync('./client.pem'),
+  key: fs.readFileSync('./client.key')
+});
+```
+
+注意：
+
+*   HTTP/1.1 下单次请求的 `verifyCert` 选项不生效，请使用 `rejectUnauthorized`。
+*   实例级的 `cert` / `key` 只对字符串形式的 URL 生效，并且要求 `verifyCert` 为 `true`：同时设置客户端证书和 `verifyCert: false` 时，不会发送客户端证书。
+*   信任私有 CA：设置环境变量 `NODE_EXTRA_CA_CERTS`（Node.js 的特性），或在 HTTP/1.1 的请求选项里传 `ca`。
+*   HTTP/2 的证书配置属于连接：TLS 握手在每条连接上只发生一次，所有请求共用，所以无法按请求区分。不同配置请创建不同的客户端。
+
+---
+
+## ⏱️ 错误与超时
+
+| 情况 | HTTP/1.1 | HTTP/2 |
+| :--- | :--- | :--- |
+| 返回 `4xx` / `5xx` | 正常返回，`ok` 为 `false` | 相同 |
+| 连接失败（拒绝、DNS、TLS 等） | 拒绝（`ECONNREFUSED` 等） | 拒绝（错误码可能是笼统的 `ERR_HTTP2_STREAM_CANCEL`） |
+| 收到响应前超时 | 正常返回 `{ ok: false, timeout: true, status: 0 }` | 正常返回，`ok: false`，`status: 0` |
+| 接收响应体过程中超时 | 正常返回 `{ ok: false, timeout: true, status: 0 }` | 正常返回 `ok: true` 和**已收到的部分数据**：需要识别截断时请自行校验长度 |
+| 响应体超过上限 | 拒绝（`Response body too large`，固定 100 MB） | 拒绝（`Response too large`，由 `maxBody` 控制） |
+| 请求带了 `sseCallback` | 见 [SSE 错误处理](#错误处理) | 相同 |
+
+两个协议的默认超时都是 **35 秒**。它计算的是没有收到任何数据的时间，而不是总耗时，所以持续有数据到达的长下载不会超时。HTTP/1.1 下传 `timeout: 0` 可以关闭超时。
+
+---
+
+## 📡 SSE 流式接收与 SSEParser
+
+### 接收流：`sseCallback`
+
+传入 `sseCallback` 后，响应体会逐块交给回调，而不是缓存到结束。HTTP/1.1 和 HTTP/2 用法一致：
+
+```javascript
+// HTTP/1.1
 await hcli.get('https://api.example.com/stream', {
+  encoding: 'utf8',
   sseCallback: (chunk, info) => {
-    if (chunk === null) return;      // null 表示流已结束
-    // info = { headers, status }
+    if (chunk === null) return;     // null：流已正常结束
+    console.log(chunk);             // info = { headers, status }
   }
 });
+
+// HTTP/2
+await client.get({ path: '/stream', encoding: 'utf8', sseCallback: (chunk, info) => { /* ... */ } });
 ```
 
 | 选项 | 类型 | 说明 |
 | :--- | :--- | :--- |
-| `sseCallback` | Function | `(chunk, info)`。每收到一块数据调用一次，结束时再以 `chunk === null` 调用一次 |
-| `sse` | Boolean | 响应的 `Content-Type` 含 `text/event-stream` 时按流处理；设置 `sse: true` 后 `text/plain` 也按流处理（服务端没设置正确类型时使用） |
+| `sseCallback` | Function | `(chunk, info)`：每收到一块数据调用一次；流**正常**结束时再以 `chunk === null` 调用一次 |
+| `sse` | Boolean | 响应的 `Content-Type` 含 `text/event-stream` 时按流处理；设置 `sse: true` 后 `text/plain` 也按流处理（服务端没有返回正确类型时使用） |
 | `encoding` | String | **仅在本地解码，不会发送给服务端。** 不设置：`chunk` 是 `Buffer`；设置（如 `'utf8'`）：`chunk` 是 `string`，被网络从中间切开的多字节字符会先缓存，等后半部分到达后再一起交出 |
 
-注意：
-
-*   没有 `sseCallback`，或响应不是流（例如 `4xx` 的 JSON 错误），请求按常规方式处理，用 `res.json()` / `res.text()` 读取。
+*   响应不是流（例如 `4xx` 的 JSON 错误）时，请求按常规方式处理，用 `res.json()` / `res.text()` 读取。
 *   流被 `sseCallback` 消费后，返回的 `res` 只带 `status`、`headers`、`ok`，其 `text()` / `json()` 为空。
 *   普通响应的 `res.data` 始终是 `Buffer`；`encoding` 只影响 `res.text()` / `res.json()` 的默认解码方式。
-*   **数据块不等于事件。** 网络可能在任意位置切开：UTF-8 字符中间、一行中间、一个事件中间；一块里也可能有多个事件。设置 `encoding` 只解决字符被切断的问题，要拿到完整事件请使用下面的 `SSEParser`，或自行做缓冲。
+*   **数据块不等于事件。** 网络可能在任意位置切开：UTF-8 字符中间、一行中间、一个事件中间，一块里也可能有多个事件。`encoding` 只解决字符被切断的问题。要拿到完整事件，请使用下面的 `SSEParser`，或自行做缓冲。
 
-#### 4.2 解析事件：`SSEParser`
+### 错误处理
 
-`SSEParser` 是可选的辅助类，遵循 [WHATWG EventSource 解析规则](https://html.spec.whatwg.org/multipage/server-sent-events.html#parsing-an-event-stream)。每个实例有独立的状态（解码器、行缓冲、当前事件、`lastEventId`），所以**一条流用一个实例**。它不依赖 HTTP 客户端，在 `sseCallback` 里怎么调用由你决定。
+请求带了 `sseCallback` 时，两个协议的行为一致：
+
+| 情况 | 结果 |
+| :--- | :--- |
+| 流正常结束 | 完成；`sseCallback` 最后收到 `null` |
+| 流传输过程中连接被重置或断开 | **拒绝**（HTTP/1.1 为 `ECONNRESET`，HTTP/2 为 `ERR_HTTP2_STREAM_ERROR`）；`sseCallback` **不会**收到 `null` |
+| 超时（包括响应开始之前） | **拒绝**，错误对象带 `code === 'ETIMEDOUT'` 和 `timeout === true`；`sseCallback` 不会收到 `null` |
+| 连接失败 | 拒绝 |
+
+默认超时是 35 秒没有收到任何数据。如果服务端可能静默更久（例如模型思考时间较长），请让服务端定期发送注释行（`: ping`），或调大 `timeout`。
+
+```javascript
+try {
+  await hcli.post(url, { body, encoding: 'utf8', sseCallback: (chunk) => sse.write(chunk) });
+} catch (err) {
+  if (err.timeout) console.error('流超时');
+  else console.error('流失败:', err.code);
+  sse.reset();                         // 复用解析器之前，清掉解析到一半的状态
+}
+```
+
+### 解析事件：`SSEParser`
+
+`SSEParser` 是可选的辅助类，遵循 [WHATWG EventSource 解析规则](https://html.spec.whatwg.org/multipage/server-sent-events.html#parsing-an-event-stream)。每个实例有独立的状态，所以**一条流用一个实例**。它不依赖 HTTP 客户端，在 `sseCallback` 里怎么调用由你决定。
 
 ```javascript
 const { hcli, SSEParser } = require('gohttp');
 
 const sse = new SSEParser({ json: true });
 
-sse.on('message', (e) => console.log(e.content));           // 没有 event 字段的事件
-sse.on('token',   (e) => process.stdout.write(e.content.text));
+sse.on('message', (e) => console.log(e.content));                 // 没有 event 字段的事件
+sse.on('token',   (e) => process.stdout.write(e.content.text));   // event: token 的事件
 sse.on('error',   (e) => console.error('服务端报错:', e.content)); // 服务端的事件就叫 error 也没问题
 sse.onError((err, evt) => console.error('解析器错误:', err.message));
 sse.onEnd(() => console.log('\n结束'));
@@ -164,15 +377,14 @@ await hcli.post('https://api.example.com/chat', {
 let text = '';
 await hcli.get(url, {
   sseCallback: (chunk) => {
-    for (const e of sse.write(chunk)) text += e.content;   // write() 返回这一块解析出的事件
+    for (const e of sse.write(chunk)) text += e.content;   // write() 返回这一块补全的事件
   }
 });
 ```
 
-HTTP/2 的用法完全一样：
+HTTP/2 的用法相同：
 
 ```javascript
-const client = http2Connect('https://api.example.com');
 await client.post({ path: '/chat', body: { prompt: 'hello' }, sseCallback: (chunk) => sse.write(chunk) });
 ```
 
@@ -183,118 +395,132 @@ await client.post({ path: '/chat', body: { prompt: 'hello' }, sseCallback: (chun
 | `event` | 事件类型。没有 `event:` 字段时为 `'message'`（`event: message` 与此等价） |
 | `content` | `data:` 的文本，多行 `data:` 用 `\n` 连接；`json: true` 时为 `JSON.parse` 的结果 |
 | `id` | 流中最近一次 `id:` 的值（即 `lastEventId`），会延续到后续事件 |
-| `retry` | 本事件块声明了 `retry:` 时为重连间隔（毫秒），否则为 `undefined` |
-| `raw` | 本事件块的原始文本行 |
+| `retry` | 该事件声明了 `retry:` 时为重连间隔（毫秒），否则为 `undefined` |
+| `raw` | 该事件的原始文本行 |
 | `error` | 仅在 `json: true` 且解析失败时存在（此时 `content` 保持原字符串） |
 
 **构造选项**
 
 | 选项 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `json` | Boolean | false | 对每个 `content` 做 `JSON.parse`。失败时事件仍会交付，`content` 为原字符串、带 `event.error`，并触发 `onError` 处理器，不会抛异常。末尾带 `[DONE]` 这类非 JSON 结束标记的流，建议保持 `json: false`，自行 `JSON.parse` |
+| `json` | Boolean | `false` | 对每个 `content` 做 `JSON.parse`。失败时事件仍会交付，`content` 为原字符串，带 `event.error`，并触发 `onError` 处理器，不会抛异常。末尾带 `[DONE]` 这类非 JSON 标记的流，建议保持 `json: false`，自行 `JSON.parse` |
 
 **方法**
 
 | 方法 | 说明 |
 | :--- | :--- |
 | `write(chunk)` | 写入 `Buffer` / `Uint8Array` / `string`，返回这一块补全的事件数组（没有则为空数组）。`write(null)` 等价于 `end()`。同一实例请保持输入类型一致 |
-| `end()` | 结束一条流：冲刷缓存、调用 `onEnd` 处理器、返回冲刷出的事件。之后实例可用于下一条流，`lastEventId` 和 `retry` 保留 |
-| `reset()` | 全部清空，包括 `lastEventId` / `retry`，处理器保留 |
-| `on(name, fn)` / `once(name, fn)` | 处理类型为 `name` 的事件。**`name` 可以是任意字符串**，包括 `error`、`end`、`message`。`fn(event)` |
+| `end()` | 结束一条流：冲刷缓存、调用 `onEnd` 处理器、返回冲刷出的事件。之后实例可解析下一条流，`lastEventId` 和 `retry` 保留 |
+| `reset()` | 全部清空，包括 `lastEventId` 和 `retry`，处理器保留 |
+| `on(name, fn)` / `once(name, fn)` | 处理类型为 `name` 的事件：`fn(event)`。`name` 可以是**任意字符串**，包括 `error`、`end`、`message`：服务端事件与解析器自己的 `onError` / `onEnd` 互不混淆 |
 | `off(name, fn)` | 移除指定处理器；`off(name)` 移除该类型全部；`off()` 移除所有处理器（含 `onAny` / `onError` / `onEnd`） |
 | `onAny(fn)` | 处理所有事件，不区分类型，在具体类型的处理器之后调用 |
 | `onError(fn)` | `fn(err, evt)`：JSON 解析失败、你的处理器抛出的异常 |
 | `onEnd(fn)` | 流结束时调用 |
 
-属性：`lastEventId`（字符串）、`retry`（数字或 `null`，服务端最近一次声明的值）。
-
-**为什么 `error` / `end` 不会和服务端事件冲突**：服务端事件走 `on(name)`，解析器自身的生命周期走独立的 `onError()` / `onEnd()`，两者不在同一个名字空间，所以服务端发一个叫 `error` 的事件，只是一个普通事件。
+属性：`lastEventId`（字符串）、`retry`（数字或 `null`，服务端最近一次发来的值）。
 
 **需要了解的行为**
 
 *   换行可以是 `\n`、`\r\n` 或 `\r`，跨块拆开也能正确处理。块末尾的 `\r` 会等到下一块（它可能是 `\r\n` 的前半）或 `end()` 才处理。
-*   注释行（`: ping`）被忽略；没有 `data:` 行的事件块不会交付。
+*   注释行（`: ping`）被忽略；没有 `data:` 行的事件不会交付。
 *   流开头的 BOM 被忽略。
 *   按规范，`end()` 时最后一个没有以空行收尾的事件会被丢弃。
 *   处理器抛出异常时：没有注册 `onError`，会先把当前块处理完，再从 `write()` 重新抛出；注册了 `onError` 则交给它，解析继续。
 
 ---
 
-## 🛠️ 命令行工具箱 (CLI)
+## 🛠️ 命令行工具
 
-本项目提供了三个层级的命令行工具，建议链接到系统 Path 使用。
+执行 `npm i gohttp` 后，用 `npx httpcmd`、`npx httpbench`、`npx httpab` 运行（也可以 `npm i -g gohttp` 全局安装）。三个工具共用以下选项：
 
-### 1. `httpcmd` - 接口调试工具
-> **定位**：功能验证、单次请求调试、查看详细 Header/Body。
+| 选项 | 说明 |
+| :--- | :--- |
+| `-u, --url <url>` | 目标 URL（必填）。HTTP/2 下 `http://` 和 `https://` 都可用 |
+| `-t, --type <h1\|h2>` | 协议，默认 `h1` |
+| `-m, --method <verb>` | HTTP 方法，默认 `GET` |
+| `-d, --data <data>` | 请求体。合法 JSON 按 JSON 发送（自动设置 `content-type`），其他内容按普通字符串发送 |
+| `-f, --file <path>` | 上传文件（方法自动变为 `POST`） |
+| `-up, --upname <name>` | `-f` 使用的表单字段名，默认 `file` |
+| `-H, --header <k:v>` | 额外的请求头，可重复使用 |
+| `-i, --ignore-cv` | 忽略证书校验错误 |
+| `-c, --conc <num>` | 并发数 |
+| `-n, --num <num>` | 总请求数 |
+| `-p, --proc <num>` | 工作进程数（`httpbench`、`httpab`；默认等于 CPU 核数） |
+| `-v, --verbose` | 打印响应详情（`httpcmd`、`httpbench`） |
+| `-h, --help` | 显示帮助（`httpcmd`、`httpbench`） |
 
-**用法示例：**
+`httpab` 只支持短选项。
+
+### 1. `httpcmd` - 接口调试
+
+发送一次请求，打印状态、耗时、大小和响应头。加 `-v` 打印响应体，请求失败时也会打印。`-c` 或 `-n` 大于 1 时，在单进程内进行并发压测并输出延迟统计。
+
 ```bash
-# 查看接口返回详情 (Verbose 模式)
-npx httpcmd -u https://www.baidu.com -v
+# 发一次请求，显示响应体
+npx httpcmd -u https://www.example.com -v
 
-# 测试 HTTP/2 接口 + JSON POST
-npx httpcmd -u https://nghttp2.org/httpbin/post -t h2 -d '{"val":1}' -v
+# HTTP/2 + JSON POST
+npx httpcmd -u https://nghttp2.org/httpbin/post -t h2 -m POST -d '{"val":1}' -v
 
-# 快速上传文件
-npx httpcmd -u http://localhost:3000/upload -f ./test.jpg
+# 上传文件，附带自定义请求头
+npx httpcmd -u http://localhost:3000/upload -f ./test.jpg -H 'X-Token: abc'
+
+# 压测：并发 20，共 500 次请求，单进程
+npx httpcmd -u http://127.0.0.1:8080/api -c 20 -n 500
 ```
 
-**参数说明：**
-*   `-v`: 显示响应 Body 和详细信息。
-*   `-d <json>`: 发送 Body 数据。
-*   `-f <path>`: 上传文件。
+```text
+[Result]
+Duration:    0.16 sec
+Requests:    500 (Success: 500, Fail: 0)
+QPS:         3148.80 req/sec
+Latency:     min=1.70ms, max=22.65ms, avg=6.07ms
+```
 
----
+### 2. `httpbench` - 多进程压测
 
-### 2. `httpbench` - 全信息压力测试
-> **定位**：单进程并发测试，提供详细的 Latency (延迟) 统计、QPS 及成功率。适用于开发阶段的性能摸底。
+`-n` 为 1 或不传时只发一次请求（加 `-v` 显示响应头和响应体）；`-n` 大于 1 时启动 `-p` 个工作进程（默认等于 CPU 核数），每个进程 `-c` 并发，最后输出汇总。报告里的平均延迟是估算值。
 
-**用法示例：**
 ```bash
-# 并发 50，总请求 1000 次
-npx httpbench -u http://127.0.0.1:8080 -c 50 -n 1000
+# 2 个进程，每个进程并发 10，共 1000 次请求
+npx httpbench -u http://127.0.0.1:8080/api -p 2 -c 10 -n 1000
 
-# 测试 HTTP/2 性能
+# HTTP/2
 npx httpbench -u https://localhost:8443 -t h2 -c 100 -n 5000
 ```
 
-**输出示例：**
 ```text
-QPS: 4500.23, Success: 5000/5000
-Latency: min=2ms, max=50ms, avg=12ms
+=== Benchmark Result ===
+Time Taken:   0.322 seconds
+Total Reqs:   1000
+Success:      1000
+Failed:       0
+QPS (RPS):    3106.38
+Avg Latency:  6.44 ms (Estimated)
 ```
 
----
+### 3. `httpab` - 轻量多进程压测
 
-### 3. `httpab` - 核动力压力测试 (Cluster)
-> **定位**：利用多核 CPU 发起洪水攻击。专为服务器容量规划、极限 QPS 测试设计。性能可比肩 `ab` / `wrk`。
+始终是压测模式，输出开销最小，适合服务器容量测试。`-n` 默认 100，`-p` 默认等于 CPU 核数，只支持短选项。
 
-**用法示例：**
 ```bash
-# 启动 8 个进程，每个进程 100 并发 (总并发 800)
-# 发送 10万 次请求
+# 8 个进程，每个进程并发 100，共 100000 次请求
 npx httpab -u http://127.0.0.1:8080 -p 8 -c 100 -n 100000
 
-# HTTP/2 极限压测 (建立 8 个 H2 Session 进行多路复用)
+# HTTP/2：每个进程建立自己的会话
 npx httpab -u https://127.0.0.1:8443 -t h2 -p 8 -c 200 -n 500000
 ```
 
-**参数说明：**
-*   `-p <num>`: 启动的 Worker 进程数 (建议设置为 CPU 核心数)。
-*   `-c <num>`: **每个进程**的并发数。
-*   `-n <num>`: 总请求数量。
+```text
+=== Benchmark Result ===
+Time:    0.225 s
+QPS:     4444.33
+Success: 1000
+Fail:    0
+```
 
----
-
-## ⚙️ 架构设计
-
-### 内存管理优化
-*   **传统方式**：`fs.readFileSync` -> `Buffer.concat` -> `http.request`。上传 1GB 文件需要 2GB+ 内存。
-*   **GoHttp 方式**：`fs.createReadStream` -> `pipe` -> `http.request`。上传 10GB 文件仅需占用几 MB Buffer 内存。
-
-### 连接管理
-*   **HTTP/1.1**：默认启用 `keep-alive` 连接池 (`maxSockets: 1024`)，避免 TIME_WAIT 耗尽系统端口。
-*   **HTTP/2**：采用单 Session 持久化连接模型，遵循 RFC 7540 标准，最大化利用多路复用特性。
+> 压测工具只有在 `ok` 为 true（状态码 200-399）时才算请求成功。
 
 ---
 
