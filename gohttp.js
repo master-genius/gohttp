@@ -144,6 +144,10 @@ class GoHttp {
     // 单次请求传入的证书选项同样支持路径 / PEM 文本 / Buffer
     Object.assign(opts, pickTlsOptions(opts));
 
+    // 单次请求的 verifyCert 与实例选项同义且优先于实例设置；Node 只认 rejectUnauthorized，这里转成它
+    const perRequestVerify = opts.verifyCert !== undefined && opts.verifyCert !== null;
+    if (perRequestVerify && opts.protocol === 'https:') opts.rejectUnauthorized = !!opts.verifyCert;
+
     if (!opts.headers) opts.headers = {};
 
     const method = (opts.method || 'GET').toUpperCase();
@@ -199,9 +203,10 @@ class GoHttp {
 
     if (!opts.agent) {
       if (opts.protocol === 'https:') {
-        opts.agent = (!this.config.verifyCert || opts.rejectUnauthorized === false) 
-          ? globalInsecureAgent 
-          : globalHttpsAgent;
+        const insecure = perRequestVerify
+          ? !opts.verifyCert
+          : (!this.config.verifyCert || opts.rejectUnauthorized === false);
+        opts.agent = insecure ? globalInsecureAgent : globalHttpsAgent;
       } else {
         opts.agent = globalHttpAgent;
       }
