@@ -223,7 +223,7 @@ class GoHttp {
     const ownAgent = !opts.agent;
     if (ownAgent) opts.agent = this._pickAgent(opts, perRequestVerify);
 
-    const isDownload = !!(options && options.isDownload);
+    const isDownload = !!opts.isDownload; // 字符串地址 + options、或对象地址（connect().download）都会落到 opts 上
     const res = await (isDownload ? this._coreDownload(opts, postState) : this._coreRequest(opts, postState));
 
     // 绝大多数请求走这里：不是重定向（或 manual）就直接返回
