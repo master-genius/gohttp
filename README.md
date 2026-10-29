@@ -28,7 +28,8 @@ const {
   http2Connect,  // HTTP/2 Connection Factory
   h2cli,         // HTTP/2 Helper Instance
   GoHttp,        // HTTP/1.1 Class
-  GoHttp2        // HTTP/2 Class
+  GoHttp2,       // HTTP/2 Class
+  SSEParser      // Optional SSE parsing helper
 } = require('./index.js');
 ```
 
@@ -105,6 +106,115 @@ Both `hcli` and `GoHttp2` support the following options:
 | `verifyCert`| Boolean| true | Verify HTTPS certificate, ignore the errors if verifyCert is false(Scoped to current request/connection). |
 | `cert` | Path | - | Path to client certificate. |
 | `key` | Path | - | Path to client private key. |
+
+### 4. SSE Streaming & SSEParser
+
+#### 4.1 Receiving a stream: `sseCallback`
+
+Pass `sseCallback` to `hcli` (HTTP/1.1) or `GoHttp2` (HTTP/2) and the response body is delivered chunk by chunk instead of being buffered:
+
+```javascript
+await hcli.get('https://api.example.com/stream', {
+  sseCallback: (chunk, info) => {
+    if (chunk === null) return;      // null: the stream has ended
+    // info = { headers, status }
+  }
+});
+```
+
+| Option | Type | Description |
+| :--- | :--- | :--- |
+| `sseCallback` | Function | `(chunk, info)`. Called for every piece of data, and once with `chunk === null` at the end. |
+| `sse` | Boolean | A response is treated as a stream when `Content-Type` contains `text/event-stream`. Set `sse: true` to also accept `text/plain` (for servers that do not set the proper type). |
+| `encoding` | String | **Local decoding only, it is never sent to the server.** Not set: `chunk` is a `Buffer`. Set (e.g. `'utf8'`): `chunk` is a `string`, and a multi-byte character cut in half by the network is held back until the rest arrives. |
+
+Notes:
+
+*   Without `sseCallback` (or when the response is not a stream, e.g. a `4xx` JSON error) the request behaves as usual and you read the body with `res.json()` / `res.text()`.
+*   When the stream was consumed by `sseCallback`, the returned `res` carries `status`, `headers` and `ok`; its `text()` / `json()` are empty.
+*   For ordinary responses `res.data` is always a `Buffer`. `encoding` only changes the default encoding of `res.text()` / `res.json()`.
+*   **Chunks are not events.** The network may cut a chunk anywhere: in the middle of a UTF-8 character, a line, or an event, and one chunk may hold several events. Setting `encoding` only fixes the character problem; use `SSEParser` (below) or your own buffering to get complete events.
+
+#### 4.2 Parsing events: `SSEParser`
+
+`SSEParser` is an optional helper that follows the [WHATWG EventSource parsing rules](https://html.spec.whatwg.org/multipage/server-sent-events.html#parsing-an-event-stream). Each instance owns its state (decoder, line buffer, current event, `lastEventId`), so **one instance per stream**. It does not depend on the HTTP client: how it is called inside `sseCallback` is up to you.
+
+```javascript
+const { hcli, SSEParser } = require('gohttp');
+
+const sse = new SSEParser({ json: true });
+
+sse.on('message', (e) => console.log(e.content));           // events without an `event:` field
+sse.on('token',   (e) => process.stdout.write(e.content.text));
+sse.on('error',   (e) => console.error('server says:', e.content)); // a server event named "error" is fine
+sse.onError((err, evt) => console.error('parser error:', err.message));
+sse.onEnd(() => console.log('\ndone'));
+
+await hcli.post('https://api.example.com/chat', {
+  body: { prompt: 'hello' },
+  sseCallback: (chunk) => sse.write(chunk)   // Buffer, string or null (end) are all accepted
+});
+```
+
+If you do not need handlers, just use the return value:
+
+```javascript
+let text = '';
+await hcli.get(url, {
+  sseCallback: (chunk) => {
+    for (const e of sse.write(chunk)) text += e.content;   // write() returns the events parsed from this chunk
+  }
+});
+```
+
+HTTP/2 works exactly the same way:
+
+```javascript
+const client = http2Connect('https://api.example.com');
+await client.post({ path: '/chat', body: { prompt: 'hello' }, sseCallback: (chunk) => sse.write(chunk) });
+```
+
+**The message object**
+
+| Field | Description |
+| :--- | :--- |
+| `event` | Event type. `'message'` when the event has no `event:` field (`event: message` is the same thing). |
+| `content` | The `data:` text; multiple `data:` lines are joined with `\n`. With `json: true` it is the `JSON.parse` result. |
+| `id` | The latest `id:` value seen on the stream (`lastEventId`); it carries over to later events. |
+| `retry` | Reconnection delay in ms if this event block declared `retry:`, otherwise `undefined`. |
+| `raw` | The raw text lines of this event block. |
+| `error` | Only present when `json: true` parsing failed (`content` then stays the original string). |
+
+**Constructor**
+
+| Option | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `json` | Boolean | false | `JSON.parse` every `content`. On failure the event is still delivered with the original string, `event.error` is set and `onError` handlers run; nothing is thrown. Streams that end with a non-JSON sentinel such as `[DONE]` are better handled with `json: false` and your own `JSON.parse`. |
+
+**Methods**
+
+| Method | Description |
+| :--- | :--- |
+| `write(chunk)` | Feed a `Buffer` / `Uint8Array` / `string`. Returns the array of events completed by this chunk (empty array if none). `write(null)` is the same as `end()`. Keep the input type the same within one instance. |
+| `end()` | End the stream: flush buffers, call `onEnd` handlers, return the flushed events. The instance can then be used for the next stream; `lastEventId` and `retry` are kept. |
+| `reset()` | Clear everything including `lastEventId` / `retry`. Handlers are kept. |
+| `on(name, fn)` / `once(name, fn)` | Handle events of type `name`. **`name` is any string**, including `error`, `end` and `message`. `fn(event)`. |
+| `off(name, fn)` | Remove one handler. `off(name)` removes all handlers of that type, `off()` removes every handler (including `onAny` / `onError` / `onEnd`). |
+| `onAny(fn)` | Handle every event whatever its type, called after the type-specific handlers. |
+| `onError(fn)` | `fn(err, evt)`: JSON parse failures and exceptions thrown by your handlers. |
+| `onEnd(fn)` | Called when the stream ends. |
+
+Properties: `lastEventId` (string) and `retry` (number or `null`, the latest value announced by the server).
+
+**Why `error` / `end` do not clash with server events**: server events go through `on(name)`, while the parser's own lifecycle uses the separate `onError()` / `onEnd()`. They live in different places, so a server event called `error` is just an ordinary event.
+
+**Behaviors worth knowing**
+
+*   Line breaks may be `\n`, `\r\n` or `\r`, also when split across chunks. A `\r` at the very end of a chunk is held until the next chunk (it may be the first half of `\r\n`) or `end()`.
+*   Comment lines (`: ping`) are ignored; an event block without any `data:` line is not delivered.
+*   A leading BOM is ignored.
+*   As the spec requires, the last event is dropped on `end()` if it was not terminated by a blank line.
+*   If your handler throws and no `onError` handler is registered, the current chunk is still fully processed and then the exception is re-thrown from `write()`. With an `onError` handler it is passed there instead and parsing continues.
 
 ---
 
