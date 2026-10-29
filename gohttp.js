@@ -249,7 +249,8 @@ class GoHttp {
             });
           });
 
-          res.on('error', (err) => resolve({ ok: false, error: err, status: 0 }));
+          // 流异常终止（连接被重置等）一律 reject，回调不再收到 null：null 只表示正常结束
+          res.on('error', (err) => reject(err));
         } else {
           // 传统处理方式：data 始终是 Buffer（不在此 setEncoding，否则 chunk 变字符串会使 Buffer.concat 抛错）
           const chunks = [];
@@ -288,6 +289,15 @@ class GoHttp {
 
       if (opts.timeout) {
         req.setTimeout(opts.timeout, () => {
+          if (opts.sseCallback) {
+            // 流式请求超时按异常处理：先 reject（带 code 和 timeout 标志）再销毁连接，避免被后续的 socket 错误覆盖
+            const err = new Error('Request timeout');
+            err.code = 'ETIMEDOUT';
+            err.timeout = true;
+            reject(err);
+            req.destroy();
+            return;
+          }
           req.destroy();
           resolve({ ok: false, timeout: true, error: new Error('Timeout'), status: 0 });
         });

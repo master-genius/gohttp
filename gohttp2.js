@@ -231,6 +231,15 @@ class GoHttp2 {
     // 设置超时
     if (reqobj.timeout) {
       req.setTimeout(reqobj.timeout, () => {
+        if (reqobj.sseCallback) {
+          // 流式请求超时按异常处理：以带 code 和 timeout 标志的错误销毁流，
+          // 否则 close 会触发 end，被误当成正常结束（回调收到 null、返回 ok:true）
+          const err = new Error('Request timeout');
+          err.code = 'ETIMEDOUT';
+          err.timeout = true;
+          req.destroy(err);
+          return;
+        }
         req.close(http2.constants.NGHTTP2_CANCEL);
       });
     }
