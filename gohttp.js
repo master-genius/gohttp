@@ -424,7 +424,7 @@ class GoHttp {
   transmit(url, opts = {}) {
     const uobj = (typeof url === 'string') ? this.parseUrl(url) : { ...url };
     if (opts.headers) uobj.headers = { ...uobj.headers, ...opts.headers };
-    uobj.timeout = opts.timeout || 35000;
+    uobj.timeout = opts.timeout === undefined ? 35000 : opts.timeout;
     uobj.method = opts.method || 'GET';
     return this._coreRequest(uobj, { isPost: !!opts.rawbody, bodyStream: opts.rawbody || null });
   }

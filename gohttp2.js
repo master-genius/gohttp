@@ -36,6 +36,8 @@ class GoHttp2 {
       ...options
     };
 
+    if (this.options.timeout === undefined) this.options.timeout = 35000;
+
     if (!this.options.verifyCert) {
       this.options.rejectUnauthorized = false;
     }
@@ -248,9 +250,14 @@ class GoHttp2 {
     const session = await this._waitForConnection();
     
     // 发起请求 (options 可以包含 endStream: false 等)
-    const req = session.request(headers, reqobj.options || {});
+    const reqOptions = { ...reqobj.options };
+    if (bodyStream && reqOptions.endStream === undefined) reqOptions.endStream = false;
+    const req = session.request(headers, reqOptions);
 
-    // 设置超时
+    // 普通请求超时的处理由下面的 Promise 注册，结果与 HTTP/1.1 一致
+    let onPlainTimeout = null;
+
+    // 设置超时（0 表示不超时）
     if (reqobj.timeout) {
       req.setTimeout(reqobj.timeout, () => {
         if (reqobj.sseCallback) {
@@ -262,6 +269,7 @@ class GoHttp2 {
           req.destroy(err);
           return;
         }
+        if (onPlainTimeout) onPlainTimeout();
         req.close(http2.constants.NGHTTP2_CANCEL);
       });
     }
@@ -273,6 +281,10 @@ class GoHttp2 {
 
     // 6. 普通请求处理
     return new Promise((resolve, reject) => {
+      if (!reqobj.sseCallback) {
+        onPlainTimeout = () => resolve({ ok: false, timeout: true, error: new Error('Timeout'), status: 0 });
+      }
+
       const response = {
         headers: {},
         status: 0,
@@ -496,7 +508,8 @@ class GoHttp2 {
 
     reqobj.path = reqPath;
 
-    if (!reqobj.timeout) reqobj.timeout = this.options.timeout;
+    // timeout 为 0 表示不超时，只有未设置时才取实例默认值
+    if (reqobj.timeout === undefined) reqobj.timeout = this.options.timeout;
     
     // 自动兼容 upload 语法糖
     if (reqobj.files || reqobj.form) {
@@ -553,7 +566,7 @@ class SessionPool {
     this.cursor = 0;
     
     for (let i = 0; i < this.max; i++) {
-      this.pool.push(new H2Client(url, options));
+      this.pool.push(new GoHttp2(url, options));
     }
   }
 
