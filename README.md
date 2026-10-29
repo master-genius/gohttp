@@ -97,7 +97,8 @@ await hcli.post('https://api.example.com/form', {
 | `body` | Object \| String | - | Request body, only sent by `POST` / `PUT` / `PATCH` / `DELETE`. See the table below. |
 | `rawBody` | Buffer \| String | - | Sent as is. No `Content-Type` is set for you. Use this for binary data. |
 | `timeout` | Number | `35000` | Timeout in ms (no data for this long). `0` disables it. |
-| `rejectUnauthorized` | Boolean | - | `false` skips server certificate verification for this request. |
+| `verifyCert` | Boolean | instance setting | `false` skips server certificate verification for this request, `true` forces it; overrides the instance `verifyCert`. |
+| `rejectUnauthorized` | Boolean | - | The same at the TLS level: `false` skips server certificate verification for this request. |
 | `cert`, `key`, `ca`, `pfx`, `passphrase` | - | - | TLS certificates for this request, see [HTTPS & Certificates](#-https--certificates). |
 | `sseCallback` | Function | - | Receive the response as a stream, see [SSE](#-sse-streaming--sseparser). |
 | `sse` | Boolean | - | Also treat a `text/plain` response as an SSE stream. |
@@ -159,7 +160,7 @@ await hcli.download('https://cdn.example.com/files/report.pdf', {
 });
 ```
 
-*   The file name comes from the `Content-Disposition` header; without it an MD5 name is used. Only the last path segment of the server-supplied name is kept (`../x`, `a/b` and `..\x` become `x`, `b` and `x`), so the file always lands inside `dir`; an unusable name (empty, `.`, `..`) also falls back to the MD5 name. If the file already exists, a `<timestamp>-` prefix is added instead of overwriting.
+*   The file name comes from the `Content-Disposition` header (parsed per RFC 6266 / 8187: `filename*` takes precedence over `filename`, UTF-8 and ISO-8859-1 are supported, a quoted value may contain `;` and `\"`); without it an MD5 name is used. Only the last path segment of the server-supplied name is kept (`../x`, `a/b` and `..\x` become `x`, `b` and `x`), so the file always lands inside `dir`; an unusable name (empty, `.`, `..`) also falls back to the MD5 name. If the file already exists, a `<timestamp>-` prefix is added instead of overwriting.
 *   The promise resolves to `true` (the path is not returned) and rejects with `Download failed: <status>` when the status is `>= 400`.
 *   `timeout` works as for normal requests: no data for that long means a timeout (35 seconds by default, `0` disables it). A timeout does not throw; it resolves to `{ ok: false, timeout: true, error, status: 0, path }`, where `path` is the partly downloaded file (absent if the file was not created yet).
 *   A connection that breaks midway, or a failed file write, rejects with the error.
@@ -292,7 +293,7 @@ The value of `cert`, `key`, `ca` and `pfx` may be a **file path**, **PEM text** 
 | :--- | :--- | :--- |
 | When creating | `new GoHttp({ cert, key, ca })` | `http2Connect(url, { cert, key, ca })` |
 | On a single request | Supported: `hcli.get(url, { cert, key, ca })` | **Not supported** (see below) |
-| Skip server certificate verification | `verifyCert: false` on the instance; `rejectUnauthorized: false` on a single request | `http2Connect(url, { verifyCert: false })` (the whole connection) |
+| Skip server certificate verification | `verifyCert: false` on the instance; `verifyCert: false` (or `rejectUnauthorized: false`) on a single request | `http2Connect(url, { verifyCert: false })` (the whole connection) |
 
 ```javascript
 const { GoHttp, http2Connect } = require('gohttp');
@@ -316,7 +317,7 @@ const client = http2Connect('https://internal.example.com', {
 Notes:
 
 *   The client certificate and the server verification are independent: with `verifyCert: false` the configured client certificate is still sent.
-*   On HTTP/1.1 a per-request `verifyCert` option is ignored; use `rejectUnauthorized`.
+*   On HTTP/1.1 a per-request `verifyCert` is also accepted and takes precedence over the instance setting (`false` skips verification, `true` forces it); if `rejectUnauthorized` is passed too, `verifyCert` wins.
 *   Instance-level `cert` / `key` apply to string URLs and to object URLs such as `{ protocol: 'https:', hostname, ... }`.
 *   To trust a private CA, pass `ca`, or set the `NODE_EXTRA_CA_CERTS` environment variable (a Node.js feature, works for both protocols).
 *   HTTP/2 certificate settings belong to the connection, because the TLS handshake happens once per connection and every request reuses it. They cannot differ per request: create one client per setting.

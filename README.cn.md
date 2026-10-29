@@ -97,7 +97,8 @@ await hcli.post('https://api.example.com/form', {
 | `body` | Object \| String | - | 请求体，仅 `POST` / `PUT` / `PATCH` / `DELETE` 会发送，规则见下表 |
 | `rawBody` | Buffer \| String | - | 原样发送，不会自动设置 `Content-Type`，发送二进制数据请用它 |
 | `timeout` | Number | `35000` | 超时（毫秒），指这么长时间没有收到数据；`0` 表示不限制 |
-| `rejectUnauthorized` | Boolean | - | `false` 表示本次请求跳过服务端证书校验 |
+| `verifyCert` | Boolean | 实例设置 | `false` 表示本次请求跳过服务端证书校验，`true` 表示强制校验；优先于实例的 `verifyCert` |
+| `rejectUnauthorized` | Boolean | - | TLS 层面的同义写法，`false` 表示本次请求跳过服务端证书校验 |
 | `cert`、`key`、`ca`、`pfx`、`passphrase` | - | - | 本次请求的 TLS 证书，见 [HTTPS 与证书](#-https-与证书) |
 | `sseCallback` | Function | - | 以流的方式接收响应，见 [SSE](#-sse-流式接收与-sseparser) |
 | `sse` | Boolean | - | 让 `text/plain` 响应也按 SSE 流处理 |
@@ -159,7 +160,7 @@ await hcli.download('https://cdn.example.com/files/report.pdf', {
 });
 ```
 
-*   文件名取自 `Content-Disposition` 响应头，没有则用 MD5 作为文件名。服务端给的名字只取最后一段（`../x`、`a/b`、`..\x` 都只保留 `x`、`b`、`x`），文件始终写在 `dir` 里；取不出可用名字（空、`.`、`..`）时同样用 MD5 名。文件已存在时不会覆盖，而是加上 `<时间戳>-` 前缀。
+*   文件名取自 `Content-Disposition` 响应头（按 RFC 6266 / 8187 解析：`filename*` 优先于 `filename`，支持 UTF-8 和 ISO-8859-1，引号内可含 `;` 和 `\"`），没有则用 MD5 作为文件名。服务端给的名字只取最后一段（`../x`、`a/b`、`..\x` 都只保留 `x`、`b`、`x`），文件始终写在 `dir` 里；取不出可用名字（空、`.`、`..`）时同样用 MD5 名。文件已存在时不会覆盖，而是加上 `<时间戳>-` 前缀。
 *   Promise 完成时的值是 `true`（不返回保存路径）；状态码 `>= 400` 时以 `Download failed: <状态码>` 拒绝。
 *   `timeout` 与普通请求相同：这么长时间没有收到数据即超时（默认 35 秒，`0` 表示不限制）。超时不会抛异常，而是返回 `{ ok: false, timeout: true, error, status: 0, path }`，其中 `path` 是已下载的半截文件路径（文件还没创建时没有该字段）。
 *   连接中途断开、写文件失败时以错误拒绝。
@@ -292,7 +293,7 @@ HTTP/2 的响应没有 `length` 属性。请求超时时，返回值带有 `time
 | :--- | :--- | :--- |
 | 创建时设置 | `new GoHttp({ cert, key, ca })` | `http2Connect(url, { cert, key, ca })` |
 | 单次请求设置 | 支持：`hcli.get(url, { cert, key, ca })` | **不支持**（见下文） |
-| 跳过服务端证书校验 | 实例级 `verifyCert: false`；单次请求 `rejectUnauthorized: false` | `http2Connect(url, { verifyCert: false })`（对整条连接生效） |
+| 跳过服务端证书校验 | 实例级 `verifyCert: false`；单次请求 `verifyCert: false`（或 `rejectUnauthorized: false`） | `http2Connect(url, { verifyCert: false })`（对整条连接生效） |
 
 ```javascript
 const { GoHttp, http2Connect } = require('gohttp');
@@ -316,7 +317,7 @@ const client = http2Connect('https://internal.example.com', {
 注意：
 
 *   客户端证书与是否校验服务端证书互不影响：`verifyCert: false` 时，设置的客户端证书照常发送。
-*   HTTP/1.1 下单次请求的 `verifyCert` 选项不生效，请使用 `rejectUnauthorized`。
+*   HTTP/1.1 单次请求也可以传 `verifyCert`，优先于实例设置（`false` 跳过校验，`true` 强制校验）；同时传了 `rejectUnauthorized` 时以 `verifyCert` 为准。
 *   实例级的 `cert` / `key` 对字符串 URL 和 `{ protocol: 'https:', hostname, ... }` 形式的对象 URL 都生效。
 *   信任私有 CA：传 `ca`，或设置环境变量 `NODE_EXTRA_CA_CERTS`（Node.js 的特性，对两个协议都有效）。
 *   HTTP/2 的证书配置属于连接：TLS 握手在每条连接上只发生一次，所有请求共用，所以无法按请求区分。不同配置请创建不同的客户端。
