@@ -161,6 +161,9 @@ await hcli.download('https://cdn.example.com/files/report.pdf', {
 
 *   文件名取自 `Content-Disposition` 响应头，没有则用 MD5 作为文件名。文件已存在时不会覆盖，而是加上 `<时间戳>-` 前缀。
 *   Promise 完成时的值是 `true`（不返回保存路径）；状态码 `>= 400` 时以 `Download failed: <状态码>` 拒绝。
+*   `timeout` 与普通请求相同：这么长时间没有收到数据即超时（默认 35 秒，`0` 表示不限制）。超时不会抛异常，而是返回 `{ ok: false, timeout: true, error, status: 0, path }`，其中 `path` 是已下载的半截文件路径（文件还没创建时没有该字段）。
+*   连接中途断开、写文件失败时以错误拒绝。
+*   中断（超时、连接断开、写文件失败）后，半截文件默认**保留**，可以拿它自行做断点续传。传 `cleanPartial: true` 则自动删除。注意：再次下载同名文件时，因为文件已存在，会另存为带时间戳前缀的新文件，不会接着原文件写。
 
 ### 基础地址客户端：`connect`
 
@@ -255,7 +258,7 @@ client.close();
 | `rawBody` | Buffer 或 String，原样发送 |
 | `sseCallback`、`sse`、`encoding` | 见 [SSE](#-sse-流式接收与-sseparser) |
 
-`upload`、`up`、`download` 的用法与 HTTP/1.1 对应方法一致（见上文），区别是：`download` 完成时的值是 `{ ok: true, path }`（带保存后的文件路径），状态码 `>= 400` 时以 `Download failed with status: <状态码>` 拒绝。
+`upload`、`up`、`download` 的用法与 HTTP/1.1 对应方法一致（见上文），区别是：`download` 完成时的值是 `{ ok: true, path }`（带保存后的文件路径），状态码 `>= 400` 时以 `Download failed with status: <状态码>` 拒绝。`timeout`、`cleanPartial` 以及中断后的处理规则与 HTTP/1.1 相同。
 
 ### 响应对象
 
@@ -331,8 +334,6 @@ const client = http2Connect('https://internal.example.com', {
 | 请求带了 `sseCallback` | 见 [SSE 错误处理](#错误处理) | 相同 |
 
 两个协议的默认超时都是 **35 秒**。它计算的是没有收到任何数据的时间，而不是总耗时，所以持续有数据到达的长响应不会超时。两个协议下传 `timeout: 0` 都可以关闭超时（HTTP/2 的客户端选项和单次请求都支持）。
-
-注意：`download` 的超时不可靠。服务端完全不响应时不会超时；传输中途停住时，HTTP/2 会得到被截断的文件却返回 `ok: true`，HTTP/1.1 会一直等待。下载重要文件请自行校验文件大小。
 
 ---
 

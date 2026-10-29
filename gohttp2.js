@@ -255,7 +255,7 @@ class GoHttp2 {
     const req = session.request(headers, reqOptions);
 
     // 普通请求超时的处理由下面的 Promise 注册，结果与 HTTP/1.1 一致
-    let onPlainTimeout = null;
+    const hooks = { onTimeout: null };
 
     // 设置超时（0 表示不超时）
     if (reqobj.timeout) {
@@ -269,20 +269,20 @@ class GoHttp2 {
           req.destroy(err);
           return;
         }
-        if (onPlainTimeout) onPlainTimeout();
+        if (hooks.onTimeout) hooks.onTimeout();
         req.close(http2.constants.NGHTTP2_CANCEL);
       });
     }
 
     // 5. 如果有下载需求，转交给 download 处理器
     if (reqobj.isDownload) {
-      return this._handleDownload(req, reqobj, bodyStream);
+      return this._handleDownload(req, reqobj, bodyStream, hooks);
     }
 
     // 6. 普通请求处理
     return new Promise((resolve, reject) => {
       if (!reqobj.sseCallback) {
-        onPlainTimeout = () => resolve({ ok: false, timeout: true, error: new Error('Timeout'), status: 0 });
+        hooks.onTimeout = () => resolve({ ok: false, timeout: true, error: new Error('Timeout'), status: 0 });
       }
 
       const response = {
@@ -399,9 +399,34 @@ class GoHttp2 {
   // ----------------------------------------------------------------------
   // 下载处理 (流式，去除了 Sync)
   // ----------------------------------------------------------------------
-  _handleDownload(req, reqobj, bodyStream) {
+  _handleDownload(req, reqobj, bodyStream, hooks) {
     return new Promise((resolve, reject) => {
       let isResolved = false; // 防止多次 resolve/reject
+      let fileStream = null;
+      let targetPath = '';
+
+      // 失败收尾：先把已收到的数据落盘并关闭文件，再按 cleanPartial 决定是否删除半截文件
+      //  - 超时：resolve { ok: false, timeout: true, ... }，与普通请求一致
+      //  - 其他中断（连接断开、写文件失败等）：reject
+      const abort = (err, isTimeout) => {
+        if (isResolved) return;
+        isResolved = true;
+        const finish = (removed) => {
+          if (!isTimeout) return this._rejectStream(err, reject, req.session);
+          const result = { ok: false, timeout: true, error: err, status: 0 };
+          if (targetPath && !removed) result.path = targetPath;
+          resolve(result);
+        };
+        const cleanup = () => {
+          if (reqobj.cleanPartial && targetPath) fs.unlink(targetPath, () => finish(true));
+          else finish(false);
+        };
+        if (!fileStream || fileStream.closed) return cleanup();
+        fileStream.once('close', cleanup);
+        fileStream.end();
+      };
+
+      hooks.onTimeout = () => abort(new Error('Timeout'), true);
       
       req.on('response', (headers) => {
         const status = headers[':status'];
@@ -432,13 +457,13 @@ class GoHttp2 {
         if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 
         // 路径去重逻辑
-        let targetPath = path.join(dir, filename);
+        targetPath = path.join(dir, filename);
         if (fs.existsSync(targetPath)) {
             // 简单处理：覆盖或者重命名，这里沿用你的重命名逻辑
              targetPath = path.join(dir, `${Date.now()}-${filename}`);
         }
 
-        const fileStream = fs.createWriteStream(targetPath);
+        fileStream = fs.createWriteStream(targetPath);
         
         // 进度
         if (reqobj.progress) {
@@ -461,13 +486,16 @@ class GoHttp2 {
              if (!isResolved) resolve({ ok: true, path: targetPath });
         });
         
-        fileStream.on('error', (err) => {
-             if (!isResolved) reject(err);
-        });
+        fileStream.on('error', (err) => abort(err, false));
       });
 
-      req.on('error', (err) => {
-          if (!isResolved) this._rejectStream(err, reject, req.session);
+      req.on('error', (err) => abort(err, false));
+
+      // 流在没有正常结束的情况下关闭（例如对端复位）：同样视为中断
+      let ended = false;
+      req.on('end', () => { ended = true; });
+      req.on('close', () => {
+        if (!ended) abort(new Error('Download interrupted: stream closed'), false);
       });
 
       // 发送 Body (如下载接口需要 POST 参数)

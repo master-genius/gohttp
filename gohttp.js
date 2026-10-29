@@ -322,8 +322,35 @@ class GoHttp {
     const dir = opts.dir || './';
 
     return new Promise((resolve, reject) => {
+      let settled = false;
+      let fileStream = null;
+      let targetPath = '';
+
+      // 失败收尾：先把已收到的数据落盘并关闭文件，再按 cleanPartial 决定是否删除半截文件
+      //  - 超时：resolve { ok: false, timeout: true, ... }，与普通请求一致
+      //  - 其他中断（连接断开、写文件失败等）：reject
+      const abort = (err, isTimeout) => {
+        if (settled) return;
+        settled = true;
+        req.destroy();
+        const finish = (removed) => {
+          if (!isTimeout) return reject(err);
+          const result = { ok: false, timeout: true, error: err, status: 0 };
+          if (targetPath && !removed) result.path = targetPath;
+          resolve(result);
+        };
+        const cleanup = () => {
+          if (opts.cleanPartial && targetPath) fs.unlink(targetPath, () => finish(true));
+          else finish(false);
+        };
+        if (!fileStream || fileStream.closed) return cleanup();
+        fileStream.once('close', cleanup);
+        fileStream.end();
+      };
+
       const req = lib.request(opts, (res) => {
         if (res.statusCode >= 400) {
+          settled = true;
           reject(new Error(`Download failed: ${res.statusCode}`));
           return;
         }
@@ -344,10 +371,10 @@ class GoHttp {
 
         if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
         
-        let targetPath = path.join(dir, filename);
+        targetPath = path.join(dir, filename);
         if (fs.existsSync(targetPath)) targetPath = path.join(dir, `${Date.now()}-${filename}`);
 
-        const fileStream = fs.createWriteStream(targetPath);
+        fileStream = fs.createWriteStream(targetPath);
         
         // 进度条逻辑
         if (opts.progress) {
@@ -365,17 +392,30 @@ class GoHttp {
 
         res.pipe(fileStream);
 
+        // 服务端中途断开：响应流报错或提前关闭（未完整接收）
+        res.on('error', (err) => abort(err, false));
+        res.on('close', () => { if (!res.complete) abort(new Error('Download interrupted: connection closed'), false); });
+
         fileStream.on('finish', () => {
+            if (settled) return;
+            settled = true;
             if (opts.progress) console.log('\nDone.');
             resolve(true);
         });
-        fileStream.on('error', (err) => {
-            fs.unlink(targetPath, () => {});
-            reject(err);
-        });
+        fileStream.on('error', (err) => abort(err, false));
       });
 
-      req.on('error', reject);
+      // 超时（0 表示不限制）：与普通请求相同，指这么长时间没有收到数据
+      if (opts.timeout) {
+        req.setTimeout(opts.timeout, () => {
+          const err = new Error('Timeout');
+          err.code = 'ETIMEDOUT';
+          err.timeout = true;
+          abort(err, true);
+        });
+      }
+
+      req.on('error', (err) => abort(err, false));
       if (postState.isPost && postState.bodyStream) {
         typeof postState.bodyStream.pipe === 'function' ? postState.bodyStream.pipe(req) : req.end(postState.bodyStream);
       } else {

@@ -161,6 +161,9 @@ await hcli.download('https://cdn.example.com/files/report.pdf', {
 
 *   The file name comes from the `Content-Disposition` header; without it an MD5 name is used. If the file already exists, a `<timestamp>-` prefix is added instead of overwriting.
 *   The promise resolves to `true` (the path is not returned) and rejects with `Download failed: <status>` when the status is `>= 400`.
+*   `timeout` works as for normal requests: no data for that long means a timeout (35 seconds by default, `0` disables it). A timeout does not throw; it resolves to `{ ok: false, timeout: true, error, status: 0, path }`, where `path` is the partly downloaded file (absent if the file was not created yet).
+*   A connection that breaks midway, or a failed file write, rejects with the error.
+*   After an interruption (timeout, broken connection, failed write) the partial file is **kept** by default, so you can resume the download yourself. Pass `cleanPartial: true` to delete it automatically. Note: downloading the same file name again saves a new file with a timestamp prefix (the file already exists), it does not continue the old one.
 
 ### Base-URL client: `connect`
 
@@ -255,7 +258,7 @@ Request options are given in one object:
 | `rawBody` | Buffer or String, sent as is. |
 | `sseCallback`, `sse`, `encoding` | See [SSE](#-sse-streaming--sseparser). |
 
-`upload`, `up` and `download` work like their HTTP/1.1 counterparts (see above) with these differences: `download` resolves to `{ ok: true, path }` with the saved file path and rejects with `Download failed with status: <status>` for `>= 400`.
+`upload`, `up` and `download` work like their HTTP/1.1 counterparts (see above) with these differences: `download` resolves to `{ ok: true, path }` with the saved file path and rejects with `Download failed with status: <status>` for `>= 400`. `timeout`, `cleanPartial` and the handling of interruptions are the same as on HTTP/1.1.
 
 ### Response
 
@@ -331,8 +334,6 @@ Notes:
 | Request carries `sseCallback` | See [SSE error handling](#error-handling) | Same |
 
 The default timeout is **35 seconds** for both protocols. It counts time without any data, not the total time, so a long response that keeps receiving data does not time out. `timeout: 0` disables it on both protocols (on HTTP/2 both the client option and the per-request option).
-
-Note: the timeout of `download` is not reliable. It never fires when the server does not respond at all; when the transfer stalls halfway, HTTP/2 yields a truncated file but returns `ok: true`, and HTTP/1.1 waits forever. Check the file size yourself for important downloads.
 
 ---
 
