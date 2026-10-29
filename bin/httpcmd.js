@@ -212,12 +212,13 @@ async function runSingle() {
 
     console.log(`Status: ${color}${res.status} ${res.ok ? 'OK' : 'Fail'}\x1b[0m`);
     console.log(`Time:   ${duration} ms`);
-    console.log(`Size:   ${res.length} bytes`);
+    const size = res.length !== undefined ? res.length : (res.data ? res.data.length : 0);
+    console.log(`Size:   ${size} bytes`);
     console.log('Headers:', res.headers);
 
     if (config.verbose || !res.ok) {
       console.log('\n--- Body ---');
-      console.log(res.text().substring(0, 2000) + (res.length > 2000 ? '\n... (truncated)' : ''));
+      console.log(res.text().substring(0, 2000) + (size > 2000 ? '\n... (truncated)' : ''));
     }
 
   } catch (err) {

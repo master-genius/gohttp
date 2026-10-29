@@ -30,7 +30,7 @@ for (let i = 0; i < args.length; i++) {
   }
 }
 
-if (!config.url && cluster.isMaster) { console.log('Usage: httpbench -u <url> [-c 100 -n 10000 -p 8 -t h2]'); process.exit(1); }
+if (!config.url && cluster.isMaster) { console.log('Usage: httpab -u <url> [-c 100 -n 10000 -p 8 -t h2]'); process.exit(1); }
 if (config.file && config.method === 'GET') config.method = 'POST';
 if (config.data) { try { config.data=JSON.parse(config.data); if(!config.headers['content-type']) config.headers['content-type']='application/json'; }catch(e){} }
 
@@ -62,7 +62,7 @@ if (cluster.isWorker) {
                 r = await client.up(config.url, {
                   ...opts, file: config.file, name: config.uploadName
                 })
-              } {
+              } else {
                 r = await client.up({
                   ...opts,
                   file: config.file,

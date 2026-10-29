@@ -235,7 +235,7 @@ async function runSingleMode() {
   try {
     const t0 = performance.now();
     
-    if (isH2) client = http2Connect(config.url, { rejectUnauthorized: false });
+    if (isH2) client = http2Connect(config.url, { verifyCert: config.verifyCert, rejectUnauthorized: config.verifyCert });
     else client = h1cli;
 
     const res = await sendRequest(client, isH2);
@@ -244,7 +244,8 @@ async function runSingleMode() {
     const color = res.ok ? '\x1b[32m' : '\x1b[31m';
     console.log(`Status: ${color}${res.status} ${res.ok ? 'OK' : 'FAIL'}\x1b[0m`);
     console.log(`Time:   ${cost} ms`);
-    console.log(`Size:   ${res.length} bytes`);
+    const size = res.length !== undefined ? res.length : (res.data ? res.data.length : 0);
+    console.log(`Size:   ${size} bytes`);
     
     if (config.verbose) {
       console.log('Headers:', res.headers);
