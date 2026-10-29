@@ -6,7 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { URL, URLSearchParams } = require('node:url');
-const BodyMaker = require('./bodymaker.js'); 
+const BodyMaker = require('./bodymaker.js');
+const { pickTlsOptions } = require('./tlsopts.js'); 
 
 // --------------------------------------------------------------------------
 // 内部工具函数：替代 fmtpath.js
@@ -57,12 +58,8 @@ class GoHttp {
       ...options
     };
 
-    if (this.config.cert && fs.existsSync(this.config.cert)) {
-      this.cert = fs.readFileSync(this.config.cert);
-    }
-    if (this.config.key && fs.existsSync(this.config.key)) {
-      this.key = fs.readFileSync(this.config.key);
-    }
+    // 证书类选项（cert/key/ca/pfx/passphrase）：路径、PEM 文本、Buffer 均可，路径写错立即抛出
+    this._tls = pickTlsOptions(this.config);
 
     this.bodymaker = new BodyMaker(options);
 
@@ -97,12 +94,8 @@ class GoHttp {
       };
 
       if (u.protocol === 'https:') {
-        if (!this.config.verifyCert) {
-          opts.rejectUnauthorized = false;
-        } else if (this.cert && this.key) {
-          opts.cert = this.cert;
-          opts.key = this.key;
-        }
+        Object.assign(opts, this._tls);
+        if (!this.config.verifyCert) opts.rejectUnauthorized = false;
       }
       return opts;
     } catch (err) {
@@ -133,6 +126,7 @@ class GoHttp {
     } else if (typeof url === 'object' && url !== null) {
       opts = { ...url };
       if (!opts.path && opts.pathname) opts.path = opts.pathname;
+      if (opts.protocol === 'https:') opts = { ...this._tls, ...opts };
     } else {
       throw new Error('url must be a string or object');
     }
@@ -146,6 +140,9 @@ class GoHttp {
         if (k !== 'headers' && k !== 'query') opts[k] = options[k];
       }
     }
+
+    // 单次请求传入的证书选项同样支持路径 / PEM 文本 / Buffer
+    Object.assign(opts, pickTlsOptions(opts));
 
     if (!opts.headers) opts.headers = {};
 
@@ -184,7 +181,9 @@ class GoHttp {
       }
       else {
         let buf;
-        if (typeof opts.body === 'object') {
+        if (Buffer.isBuffer(opts.body)) {
+          buf = opts.body;
+        } else if (typeof opts.body === 'object') {
           if (!contentType) opts.headers['content-type'] = 'application/json';
           buf = Buffer.from(JSON.stringify(opts.body));
         } else {
