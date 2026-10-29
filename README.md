@@ -97,6 +97,7 @@ await hcli.post('https://api.example.com/form', {
 | `body` | Object \| String | - | Request body, only sent by `POST` / `PUT` / `PATCH` / `DELETE`. See the table below. |
 | `rawBody` | Buffer \| String | - | Sent as is. No `Content-Type` is set for you. Use this for binary data. |
 | `timeout` | Number | `35000` | Timeout in ms (no data for this long). `0` disables it. |
+| `redirect` | String | `'follow'` | `'follow'` (at most 3 redirects), `'manual'` or `'error'`, see [Redirects](#-redirects). |
 | `verifyCert` | Boolean | instance setting | `false` skips server certificate verification for this request, `true` forces it; overrides the instance `verifyCert`. |
 | `rejectUnauthorized` | Boolean | - | The same at the TLS level: `false` skips server certificate verification for this request. |
 | `cert`, `key`, `ca`, `pfx`, `passphrase` | - | - | TLS certificates for this request, see [HTTPS & Certificates](#-https--certificates). |
@@ -126,6 +127,8 @@ const res = await hcli.get(url);
 | `status` | HTTP status code. |
 | `ok` | `true` when `status` is 200-299 (same as fetch, so a `3xx` is `false`). A `4xx` / `5xx` response does **not** throw, check `ok` or `status`. |
 | `headers` | Response headers (Node.js `res.headers`). |
+| `url` | Address of the request that produced this response (the final address after redirects). |
+| `redirected` | `true` when at least one redirect was followed, see [Redirects](#-redirects). |
 | `data` | Body as a `Buffer`. |
 | `length` | Body size in bytes. |
 | `text(encoding)` | Body as a string, `encoding` defaults to the `encoding` request option, then `'utf8'`. |
@@ -161,7 +164,7 @@ await hcli.download('https://cdn.example.com/files/report.pdf', {
 ```
 
 *   The file name comes from the `Content-Disposition` header (parsed per RFC 6266 / 8187: `filename*` takes precedence over `filename`, UTF-8 and ISO-8859-1 are supported, a quoted value may contain `;` and `\"`); without it an MD5 name is used. UTF-8 bytes placed directly in `filename="..."` (which Node reads as latin1 mojibake) are restored as UTF-8; values that are not valid UTF-8 (e.g. a genuine latin1 name) are kept as is. Only the last path segment of the server-supplied name is kept (`../x`, `a/b` and `..\x` become `x`, `b` and `x`), so the file always lands inside `dir`; an unusable name (empty, `.`, `..`) also falls back to the MD5 name. If the file already exists, a `<timestamp>-` prefix is added instead of overwriting. File creation is atomic (`O_EXCL`): concurrent downloads of the same name, even from several processes into one directory, never overwrite each other (a random segment is added if the prefixed name collides too), and an existing symbolic link at the target is never followed.
-*   The promise resolves to `true` (the path is not returned) and rejects with `Download failed: <status>` when the status is `>= 400`.
+*   The promise resolves to `true` (the path is not returned) and rejects with `Download failed: <status>` when the status is `>= 300` after redirects have been followed (see [Redirects](#-redirects)).
 *   `timeout` works as for normal requests: no data for that long means a timeout (35 seconds by default, `0` disables it). A timeout does not throw; it resolves to `{ ok: false, timeout: true, error, status: 0, path }`, where `path` is the partly downloaded file (absent if the file was not created yet).
 *   A connection that breaks midway, or a failed file write, rejects with the error.
 *   After an interruption (timeout, broken connection, failed write) the partial file is **kept** by default, so you can resume the download yourself. Pass `cleanPartial: true` to delete it automatically. Note: downloading the same file name again saves a new file with a timestamp prefix (the file already exists), it does not continue the old one.
@@ -256,11 +259,12 @@ Request options are given in one object:
 | `path` | Request path (default `/`). |
 | `method` | HTTP method (set by the helper methods). |
 | `headers`, `query`, `timeout`, `withoutPrefix` | Same meaning as on HTTP/1.1 (default `timeout` is the client's `timeout`). |
+| `redirect` | `'follow'` (default, same-origin only on HTTP/2), `'manual'` or `'error'`, see [Redirects](#-redirects). |
 | `body` | Object -> JSON, String / Buffer -> sent as is, `content-type: application/x-www-form-urlencoded` + Object -> URL-encoded form. |
 | `rawBody` | Buffer or String, sent as is. |
 | `sseCallback`, `sse`, `encoding` | See [SSE](#-sse-streaming--sseparser). |
 
-`upload`, `up` and `download` work like their HTTP/1.1 counterparts (see above) with these differences: `download` resolves to `{ ok: true, path }` with the saved file path and rejects with `Download failed with status: <status>` for `>= 400`. `timeout`, `cleanPartial` and the handling of interruptions are the same as on HTTP/1.1.
+`upload`, `up` and `download` work like their HTTP/1.1 counterparts (see above) with these differences: `download` resolves to `{ ok: true, path }` with the saved file path and rejects with `Download failed with status: <status>` for `>= 300` that cannot be followed. `timeout`, `cleanPartial` and the handling of interruptions are the same as on HTTP/1.1.
 
 ### Response
 
@@ -269,10 +273,36 @@ Request options are given in one object:
 | `status` | HTTP status code. |
 | `ok` | `true` when `status` is 200-299 (same as fetch, so a `3xx` is `false`). A `4xx` / `5xx` response does **not** throw. |
 | `headers` | Response headers (lower-case names; includes the `:status` pseudo header). |
+| `url`, `redirected` | Same as on HTTP/1.1. |
 | `data` | Body as a `Buffer`. |
 | `text(encoding)`, `json(encoding)`, `blob()` | Same as HTTP/1.1. |
 
 HTTP/2 responses have no `length` property. When a request times out, the result carries `timeout: true` and `error` (see [Errors & Timeouts](#-errors--timeouts)).
+
+---
+
+## 🔀 Redirects
+
+By default (`redirect: 'follow'`) a `301`, `302`, `303`, `307` or `308` response that has a usable `Location` is followed automatically, **at most 3 times per request**. The limit is the same for every request type (`get` / `post` / ..., `upload`, `download`, SSE) on both protocols. If a 4th redirect comes back, the call rejects with `ERR_TOO_MANY_REDIRECTS` and nothing more is requested, so a loop (`A -> A`, `A -> B -> A`) ends after 4 requests.
+
+| `redirect` | Behavior |
+| :--- | :--- |
+| `'follow'` (default) | Follow redirects as described below. |
+| `'manual'` | Never follow. The `3xx` response is returned as is (`ok` is `false`, the target is in `headers.location`). |
+| `'error'` | Any `301` / `302` / `303` / `307` / `308` response rejects with `ERR_REDIRECT` (`err.status` is the status code). |
+
+Any other value rejects with `Invalid redirect option` before a request is sent.
+
+*   **Method and body** (same as fetch): `301` / `302` turn `POST` into `GET`; `303` turns everything except `GET` / `HEAD` into `GET`. The body and its `content-type` / `content-length` headers are dropped then. `307` / `308` keep the method and send the body again: JSON, form and `rawBody` bodies as they were, `multipart` uploads are read from the files again and are byte-for-byte identical to the first send.
+*   **Credentials**: on HTTP/1.1, a redirect to **another origin** (scheme, host or port differs) drops `authorization`, `cookie`, `proxy-authorization` and `host` from the headers (and the `auth` / `servername` options), so tokens are never sent to another site. Redirects within one origin keep every header. From `http` to `https` the instance certificate options (`cert`, `key`, `ca`, ...) and `verifyCert` apply as for any `https` request; `https` to `http` is followed too.
+*   **`Location`**: relative and absolute values both work. UTF-8 bytes placed directly in `Location` (which Node reads as latin1) are restored first.
+*   **Not followed** (returned as is): `300`, `304`, `305`, `306`; and any `3xx` without a `Location`, with an invalid one, or pointing to a scheme other than `http` / `https`.
+*   `timeout` applies to every hop on its own.
+*   The response has `url` (the address of the request that produced it) and `redirected` (`true` after at least one redirect).
+*   **`download`**: redirects are followed first and only the final response is saved; no file is created for the redirect responses. A `3xx` that is not followed (including `redirect: 'manual'`) rejects with the usual download error and creates no file.
+*   **SSE**: redirects are followed before the stream starts, `sseCallback` only receives the final stream.
+*   **HTTP/2**: a client is bound to one origin, so only redirects **to the same origin** are followed (the base path of the client is not added again; a `Location` outside it is requested as it is). A redirect to another origin cannot reuse the connection: the `3xx` is returned as is (`ok` is `false`, target in `headers.location`; a `download` rejects), and you decide what to do with it, for example with another `http2Connect`.
+*   `transmit()` is low-level forwarding and never follows redirects.
 
 ---
 
@@ -332,6 +362,7 @@ Notes:
 | `4xx` / `5xx` response | Resolves, `ok` is `false` | Same |
 | Connection failed (refused, DNS, TLS...) | Rejects (`ECONNREFUSED`, ...) | Rejects (the code is the real cause, such as `ECONNREFUSED` or `UNABLE_TO_VERIFY_LEAF_SIGNATURE`) |
 | Timeout (whether or not the headers arrived) | Resolves with `{ ok: false, timeout: true, error, status: 0 }`, without the partial data | Same |
+| More than 3 redirects | Rejects with `ERR_TOO_MANY_REDIRECTS` | Same |
 | Response larger than the limit | Rejects (`Response body too large`, fixed at 100 MB) | Rejects (`Response too large`, `maxBody` option) |
 | Request carries `sseCallback` | See [SSE error handling](#error-handling) | Same |
 
@@ -563,7 +594,7 @@ Success: 1000
 Fail:    0
 ```
 
-> The load tools only count a request as successful when `ok` is true (status 200-299).
+> The load tools only count a request as successful when `ok` is true (status 200-299). `httpbench`, `httpab` and the load mode of `httpcmd` do not follow redirects (`redirect: 'manual'`), so one measured request is one real request and a `3xx` counts as a failure; a single request with `httpcmd` follows them.
 
 ---
 

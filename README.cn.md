@@ -97,6 +97,7 @@ await hcli.post('https://api.example.com/form', {
 | `body` | Object \| String | - | 请求体，仅 `POST` / `PUT` / `PATCH` / `DELETE` 会发送，规则见下表 |
 | `rawBody` | Buffer \| String | - | 原样发送，不会自动设置 `Content-Type`，发送二进制数据请用它 |
 | `timeout` | Number | `35000` | 超时（毫秒），指这么长时间没有收到数据；`0` 表示不限制 |
+| `redirect` | String | `'follow'` | `'follow'`（最多跟随 3 次）、`'manual'` 或 `'error'`，见 [重定向](#-重定向) |
 | `verifyCert` | Boolean | 实例设置 | `false` 表示本次请求跳过服务端证书校验，`true` 表示强制校验；优先于实例的 `verifyCert` |
 | `rejectUnauthorized` | Boolean | - | TLS 层面的同义写法，`false` 表示本次请求跳过服务端证书校验 |
 | `cert`、`key`、`ca`、`pfx`、`passphrase` | - | - | 本次请求的 TLS 证书，见 [HTTPS 与证书](#-https-与证书) |
@@ -126,6 +127,8 @@ const res = await hcli.get(url);
 | `status` | HTTP 状态码 |
 | `ok` | 状态码为 200-299 时为 `true`（与 fetch 一致，`3xx` 为 `false`）。`4xx` / `5xx` **不会抛异常**，请检查 `ok` 或 `status` |
 | `headers` | 响应头（Node.js 的 `res.headers`） |
+| `url` | 产生该响应的请求地址（重定向之后是最终地址） |
+| `redirected` | 至少跟随过一次重定向时为 `true`，见 [重定向](#-重定向) |
 | `data` | 响应体，`Buffer` |
 | `length` | 响应体字节数 |
 | `text(encoding)` | 响应体字符串，`encoding` 默认取请求的 `encoding` 选项，再默认 `'utf8'` |
@@ -161,7 +164,7 @@ await hcli.download('https://cdn.example.com/files/report.pdf', {
 ```
 
 *   文件名取自 `Content-Disposition` 响应头（按 RFC 6266 / 8187 解析：`filename*` 优先于 `filename`，支持 UTF-8 和 ISO-8859-1，引号内可含 `;` 和 `\"`），没有则用 MD5 作为文件名。`filename="..."` 里直接放的 UTF-8 字节（Node 会按 latin1 读成乱码）会按 UTF-8 还原；不是合法 UTF-8 的（如真正的 latin1 文件名）保持原样。服务端给的名字只取最后一段（`../x`、`a/b`、`..\x` 都只保留 `x`、`b`、`x`），文件始终写在 `dir` 里；取不出可用名字（空、`.`、`..`）时同样用 MD5 名。文件已存在时不会覆盖，而是加上 `<时间戳>-` 前缀。创建文件是原子操作（`O_EXCL`），并发下载同名文件（包括多个进程同时写同一目录）互不覆盖，仍冲突时再追加一段随机串；目标位置有符号链接时也不会顺着链接写到别处。
-*   Promise 完成时的值是 `true`（不返回保存路径）；状态码 `>= 400` 时以 `Download failed: <状态码>` 拒绝。
+*   Promise 完成时的值是 `true`（不返回保存路径）；跟随完重定向后状态码仍 `>= 300` 时以 `Download failed: <状态码>` 拒绝（见 [重定向](#-重定向)）。
 *   `timeout` 与普通请求相同：这么长时间没有收到数据即超时（默认 35 秒，`0` 表示不限制）。超时不会抛异常，而是返回 `{ ok: false, timeout: true, error, status: 0, path }`，其中 `path` 是已下载的半截文件路径（文件还没创建时没有该字段）。
 *   连接中途断开、写文件失败时以错误拒绝。
 *   中断（超时、连接断开、写文件失败）后，半截文件默认**保留**，可以拿它自行做断点续传。传 `cleanPartial: true` 则自动删除。注意：再次下载同名文件时，因为文件已存在，会另存为带时间戳前缀的新文件，不会接着原文件写。
@@ -256,11 +259,12 @@ client.close();
 | `path` | 请求路径（默认 `/`） |
 | `method` | HTTP 方法（便捷方法会自动设置） |
 | `headers`、`query`、`timeout`、`withoutPrefix` | 含义与 HTTP/1.1 相同（`timeout` 默认取客户端的 `timeout`） |
+| `redirect` | `'follow'`（默认，HTTP/2 下只跟随同源）、`'manual'` 或 `'error'`，见 [重定向](#-重定向) |
 | `body` | Object -> JSON；String / Buffer -> 原样发送；`content-type: application/x-www-form-urlencoded` + Object -> URL 编码表单 |
 | `rawBody` | Buffer 或 String，原样发送 |
 | `sseCallback`、`sse`、`encoding` | 见 [SSE](#-sse-流式接收与-sseparser) |
 
-`upload`、`up`、`download` 的用法与 HTTP/1.1 对应方法一致（见上文），区别是：`download` 完成时的值是 `{ ok: true, path }`（带保存后的文件路径），状态码 `>= 400` 时以 `Download failed with status: <状态码>` 拒绝。`timeout`、`cleanPartial` 以及中断后的处理规则与 HTTP/1.1 相同。
+`upload`、`up`、`download` 的用法与 HTTP/1.1 对应方法一致（见上文），区别是：`download` 完成时的值是 `{ ok: true, path }`（带保存后的文件路径），遇到无法跟随的 `>= 300` 状态码时以 `Download failed with status: <状态码>` 拒绝。`timeout`、`cleanPartial` 以及中断后的处理规则与 HTTP/1.1 相同。
 
 ### 响应对象
 
@@ -269,10 +273,36 @@ client.close();
 | `status` | HTTP 状态码 |
 | `ok` | 状态码为 200-299 时为 `true`（与 fetch 一致，`3xx` 为 `false`）。`4xx` / `5xx` **不会抛异常** |
 | `headers` | 响应头（名称为小写，包含 `:status` 伪头） |
+| `url`、`redirected` | 与 HTTP/1.1 相同 |
 | `data` | 响应体，`Buffer` |
 | `text(encoding)`、`json(encoding)`、`blob()` | 与 HTTP/1.1 相同 |
 
 HTTP/2 的响应没有 `length` 属性。请求超时时，返回值带有 `timeout: true` 和 `error`（见 [错误与超时](#-错误与超时)）。
+
+---
+
+## 🔀 重定向
+
+默认（`redirect: 'follow'`）会自动跟随带有可用 `Location` 的 `301`、`302`、`303`、`307`、`308` 响应，**每个请求最多跟随 3 次**。所有请求类型（`get` / `post` 等、`upload`、`download`、SSE）和两个协议都是这个上限。如果第 4 次仍返回重定向，会以 `ERR_TOO_MANY_REDIRECTS` 拒绝，之后不再发请求，所以循环（`A -> A`、`A -> B -> A`）发出 4 次请求就会结束。
+
+| `redirect` | 行为 |
+| :--- | :--- |
+| `'follow'`（默认） | 按下文规则自动跟随 |
+| `'manual'` | 不跟随，`3xx` 响应原样返回（`ok` 为 `false`，目标地址在 `headers.location`） |
+| `'error'` | 遇到 `301` / `302` / `303` / `307` / `308` 就以 `ERR_REDIRECT` 拒绝（`err.status` 是状态码） |
+
+取其他值会在发请求之前以 `Invalid redirect option` 拒绝。
+
+*   **方法和 body**（与 fetch 一致）：`301` / `302` 把 `POST` 改成 `GET`；`303` 把 `GET` / `HEAD` 以外的方法都改成 `GET`，此时 body 以及 `content-type` / `content-length` 等头都会去掉。`307` / `308` 保持原方法并重新发送 body：JSON、表单、`rawBody` 原样重发，`multipart` 上传会重新读取文件，发出的字节与第一次完全一致。
+*   **凭据**：HTTP/1.1 下重定向到**另一个源**（协议、主机或端口不同）时，会去掉 `authorization`、`cookie`、`proxy-authorization`、`host` 请求头（以及 `auth` / `servername` 选项），避免把令牌发给别的站点；同源跳转保留全部请求头。从 `http` 跳到 `https` 时，实例的证书选项（`cert`、`key`、`ca` 等）和 `verifyCert` 与普通 `https` 请求一样生效；`https` 跳到 `http` 同样会跟随。
+*   **`Location`**：相对地址、绝对地址都可以。`Location` 里直接放的 UTF-8 字节（Node 会按 latin1 读成乱码）会先还原。
+*   **不跟随**（原样返回）：`300`、`304`、`305`、`306`；以及没有 `Location`、`Location` 非法、或指向 `http` / `https` 以外协议的 `3xx`。
+*   `timeout` 对每一跳单独计时。
+*   响应带有 `url`（产生该响应的请求地址）和 `redirected`（至少重定向过一次时为 `true`）。
+*   **`download`**：先跟随重定向，只保存最终响应，重定向响应不会产生任何文件。未被跟随的 `3xx`（包括 `redirect: 'manual'`）以下载失败的错误拒绝，也不会创建文件。
+*   **SSE**：在流开始之前跟随重定向，`sseCallback` 只收到最终那条流。
+*   **HTTP/2**：一个客户端只绑定一个源，所以只跟随**同源**的重定向（不会再次加上客户端的基础路径，`Location` 指向基础路径之外时就按它请求）。重定向到别的源无法复用这条连接：`3xx` 原样返回（`ok` 为 `false`，目标在 `headers.location`；`download` 则拒绝），由你决定怎么处理，例如再建一个 `http2Connect`。
+*   `transmit()` 是低层转发，不会跟随重定向。
 
 ---
 
@@ -332,6 +362,7 @@ const client = http2Connect('https://internal.example.com', {
 | 返回 `4xx` / `5xx` | 正常返回，`ok` 为 `false` | 相同 |
 | 连接失败（拒绝、DNS、TLS 等） | 拒绝（`ECONNREFUSED` 等） | 拒绝（错误码为真实原因，如 `ECONNREFUSED`、`UNABLE_TO_VERIFY_LEAF_SIGNATURE`） |
 | 超时（无论是否已收到响应头） | 正常返回 `{ ok: false, timeout: true, error, status: 0 }`，不含已收到的部分数据 | 相同 |
+| 重定向超过 3 次 | 以 `ERR_TOO_MANY_REDIRECTS` 拒绝 | 相同 |
 | 响应体超过上限 | 拒绝（`Response body too large`，固定 100 MB） | 拒绝（`Response too large`，由 `maxBody` 控制） |
 | 请求带了 `sseCallback` | 见 [SSE 错误处理](#错误处理) | 相同 |
 
@@ -563,7 +594,7 @@ Success: 1000
 Fail:    0
 ```
 
-> 压测工具只有在 `ok` 为 true（状态码 200-299）时才算请求成功。
+> 压测工具只有在 `ok` 为 true（状态码 200-299）时才算请求成功。`httpbench`、`httpab` 以及 `httpcmd` 的压测模式不跟随重定向（`redirect: 'manual'`），一次计量就是一次真实请求，`3xx` 算失败；`httpcmd` 发单个请求时会跟随。
 
 ---
 

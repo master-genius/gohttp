@@ -8,6 +8,7 @@ const { PassThrough } = require('node:stream');
 const BodyMaker = require('./bodymaker.js');
 const { pickTlsOptions } = require('./tlsopts.js');
 const { downloadFilename, createUniqueFile } = require('./dlname.js');
+const { MAX_REDIRECTS, isRedirectStatus, checkMode, redirectError, nextMethod, cleanHeaders, resolveLocation } = require('./redirect.js');
 
 // --------------------------------------------------------------------------
 // 工具函数
@@ -204,6 +205,67 @@ class GoHttp2 {
   // 请求核心
   // ----------------------------------------------------------------------
   async request(reqobj) {
+    // redirect：follow（默认）/ manual / error，写错在发请求之前就报错
+    reqobj.redirect = checkMode(reqobj.redirect);
+    const ctx = { bodyStream: null };
+    const res = await this._requestOnce(reqobj, ctx);
+
+    // 绝大多数请求走这里：不是重定向（或 manual）就直接返回
+    if (reqobj.redirect === 'manual' || !res || !isRedirectStatus(res.status)) return this._finish(res, reqobj, false);
+    return this._followRedirects(res, reqobj, ctx);
+  }
+
+  // 当前请求的完整地址（实际发出的 path，含前缀和查询串）
+  _urlOf(reqobj) {
+    const p = reqobj.path || '/';
+    return this.urlobj.origin + (p[0] === '/' ? p : '/' + p);
+  }
+
+  _finish(res, reqobj, redirected) {
+    if (res !== null && typeof res === 'object') {
+      res.url = this._urlOf(reqobj);
+      res.redirected = redirected;
+    }
+    return res;
+  }
+
+  // 自动跟随重定向，最多 MAX_REDIRECTS 次，第 4 次仍是重定向就报错。
+  // 一个 GoHttp2 绑定一个 origin：只能跟随同源的跳转；跨源、没有可用 Location 的 3xx 原样返回，
+  // 调用方可以从 headers.location 自行处理；下载则按失败处理
+  async _followRedirects(res, reqobj, ctx) {
+    const isDownload = !!reqobj.isDownload;
+    let hops = 0;
+    for (;;) {
+      if (reqobj.redirect === 'error') {
+        throw redirectError('ERR_REDIRECT', `Redirect not allowed: ${res.status}`, res.status);
+      }
+      let target = null;
+      try { target = resolveLocation(new URL(this._urlOf(reqobj)), res.headers.location); } catch (e) { /* 地址无法解析，按无法跟随处理 */ }
+      if (!target || target.origin !== this.urlobj.origin) {
+        if (isDownload) throw new Error(`Download failed with status: ${res.status}`);
+        return this._finish(res, reqobj, hops > 0);
+      }
+      if (hops >= MAX_REDIRECTS) {
+        throw redirectError('ERR_TOO_MANY_REDIRECTS', `Too many redirects (max ${MAX_REDIRECTS})`, res.status);
+      }
+      hops++;
+      const method = nextMethod(res.status, reqobj.method);
+      const dropBody = method !== reqobj.method;
+      // 下一跳用一个全新的参数对象：路径已经是完整的，不能再加前缀、再追加 query；
+      // files / form 已经转成 body，保留会让 _normalizeOptions 又把方法改回 POST
+      const next = { ...reqobj, method, headers: cleanHeaders(reqobj.headers, dropBody, false), path: target.pathname + target.search, withoutPrefix: true };
+      delete next.query; delete next.files; delete next.form;
+      if (dropBody) { delete next.body; delete next.rawBody; delete next.multipart; }
+      // 上一跳放弃的上传流不再使用，关掉它，避免文件句柄一直占着；下一跳会按 body 重新生成
+      if (ctx.bodyStream && typeof ctx.bodyStream.destroy === 'function') ctx.bodyStream.destroy();
+      reqobj = next;
+      ctx = { bodyStream: null, boundary: ctx.boundary };
+      res = await this._requestOnce(reqobj, ctx);
+      if (!res || !isRedirectStatus(res.status)) return this._finish(res, reqobj, true);
+    }
+  }
+
+  async _requestOnce(reqobj, ctx) {
     // 1. 预处理参数
     reqobj = this._normalizeOptions(reqobj);
     
@@ -231,7 +293,9 @@ class GoHttp2 {
       }
       // Multipart
       else if (contentType.includes('multipart/form-data') || reqobj.multipart) {
-        const boundary = this.bodymaker.generateBoundary();
+        // 重定向后重发时沿用同一个 boundary，保证两次发出的字节完全一致
+        const boundary = ctx.boundary || this.bodymaker.generateBoundary();
+        ctx.boundary = boundary;
         const len = await this.bodymaker.calculateLength(reqobj.body, boundary);
         headers['content-type'] = `multipart/form-data; boundary=${boundary}`;
         headers['content-length'] = len;
@@ -262,6 +326,8 @@ class GoHttp2 {
          bodyStream = buf;
       }
     }
+
+    ctx.bodyStream = bodyStream;
 
     // 4. 获取 Session 并发送
     const session = await this._waitForConnection();
@@ -306,6 +372,8 @@ class GoHttp2 {
         headers: {},
         status: 0,
         ok: false,
+        url: '',
+        redirected: false,
         data: null, // Buffer
         text: (encoding = reqobj.encoding || 'utf8') => (response.data ? response.data.toString(encoding) : ''),
         json: (encoding = reqobj.encoding || 'utf8') => JSON.parse(response.data.toString(encoding)),
@@ -323,8 +391,9 @@ class GoHttp2 {
 
           // 检查是否为SSE响应
           const contentType = headers['content-type'] || '';
-          const isSSEType = contentType.includes('text/event-stream') ||
-                           (contentType.includes('text/plain') && reqobj.sse && response.ok);
+          const isSSEType = (contentType.includes('text/event-stream') ||
+                           (contentType.includes('text/plain') && reqobj.sse && response.ok)) &&
+                           !((reqobj.redirect === 'follow' || reqobj.redirect === 'error') && isRedirectStatus(response.status));
 
           if (isSSEType) {
             // 使用SSE回调处理
@@ -447,9 +516,14 @@ class GoHttp2 {
       
       req.on('response', (headers) => {
         const status = headers[':status'];
-        if (status >= 400) {
+        if (status >= 300) {
           isResolved = true;
-          reject(new Error(`Download failed with status: ${status}`));
+          // 会被跟随的重定向交给 request() 处理；其余 3xx / 4xx / 5xx 都按失败处理，不能把它们的内容存成文件
+          if ((reqobj.redirect === 'follow' || reqobj.redirect === 'error') && isRedirectStatus(status)) {
+            resolve({ status, headers, redirect: true });
+          } else {
+            reject(new Error(`Download failed with status: ${status}`));
+          }
           req.close();
           return;
         }
