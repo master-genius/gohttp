@@ -37,8 +37,8 @@ class GoHttp2 {
       ...options
     };
 
-    if (this.options.timeout === undefined) this.options.timeout = 35000;
-    if (this.options.connectTimeout === undefined) this.options.connectTimeout = 5000;
+    if (this.options.timeout == null) this.options.timeout = 35000;
+    if (this.options.connectTimeout == null) this.options.connectTimeout = 5000;
 
     if (!this.options.verifyCert) {
       this.options.rejectUnauthorized = false;
@@ -120,7 +120,11 @@ class GoHttp2 {
         // Error 会触发 close，逻辑在 close 中处理
       });
 
-      this.session.on('close', () => {
+      const session = this.session;
+      session.on('close', () => {
+        session._closedEmitted = true;
+        // 旧会话的 close 可能在新会话建立之后才到达，不能清掉新会话
+        if (this.session !== session) return;
         this.session = null;
         this.connecting = false;
         if (!this.closed && this.options.keepalive) {
@@ -144,7 +148,15 @@ class GoHttp2 {
   // 会话上的真实错误稍后才触发；此时等会话关闭后改用真实错误 reject
   _rejectStream(err, reject, session) {
     if (err && err.code === 'ERR_HTTP2_STREAM_CANCEL' && session && session.connecting) {
-      session.once('close', () => reject(this._connectError || err));
+      if (session._closedEmitted) return reject(this._connectError || err); // close 已触发，不会再有后续事件
+      // 同一个会话上可能有大量并发请求同时失败，共用一个 close 监听器，避免监听器堆积
+      if (!session._failWaiters) {
+        const waiters = session._failWaiters = [];
+        session.once('close', () => {
+          for (const fail of waiters) fail(this._connectError);
+        });
+      }
+      session._failWaiters.push((real) => reject(real || err));
       return;
     }
     reject(err);
@@ -174,7 +186,7 @@ class GoHttp2 {
     if (!this.connecting) this._connect();
 
     // 轮询等待 (比 EventEmitter 更简单且不易内存泄漏)，直到连接可用或超过 connectTimeout
-    const limit = this.options.connectTimeout;
+    const limit = this.options.connectTimeout > 0 ? this.options.connectTimeout : 0; // 非正数、NaN 都按 0（不限制）处理
     const deadline = limit > 0 ? Date.now() + limit : Infinity;
     while (Date.now() < deadline) {
       await new Promise(r => setTimeout(r, 100));
@@ -542,7 +554,7 @@ class GoHttp2 {
     reqobj.path = reqPath;
 
     // timeout 为 0 表示不超时，只有未设置时才取实例默认值
-    if (reqobj.timeout === undefined) reqobj.timeout = this.options.timeout;
+    if (reqobj.timeout == null) reqobj.timeout = this.options.timeout;
     
     // 自动兼容 upload 语法糖
     if (reqobj.files || reqobj.form) {

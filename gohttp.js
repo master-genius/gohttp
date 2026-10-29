@@ -351,6 +351,7 @@ class GoHttp {
       const req = lib.request(opts, (res) => {
         if (res.statusCode >= 400) {
           settled = true;
+          res.resume(); // 丢弃响应体，让连接回到连接池
           reject(new Error(`Download failed: ${res.statusCode}`));
           return;
         }
@@ -464,7 +465,7 @@ class GoHttp {
   transmit(url, opts = {}) {
     const uobj = (typeof url === 'string') ? this.parseUrl(url) : { ...url };
     if (opts.headers) uobj.headers = { ...uobj.headers, ...opts.headers };
-    uobj.timeout = opts.timeout === undefined ? 35000 : opts.timeout;
+    uobj.timeout = opts.timeout == null ? 35000 : opts.timeout;
     uobj.method = opts.method || 'GET';
     return this._coreRequest(uobj, { isPost: !!opts.rawbody, bodyStream: opts.rawbody || null });
   }
