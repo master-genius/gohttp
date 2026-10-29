@@ -95,7 +95,7 @@ if (cluster.isWorker) {
 
 // --- Master ---
 if (cluster.isMaster) {
-  console.log(`\x1b[33m[httpbench] Launching ${config.processes} processes...\x1b[0m`);
+  console.log(`\x1b[33m[httpab] Launching ${config.processes} processes...\x1b[0m`);
   console.log(`Target: ${config.url} (${config.type})`);
   console.log(`Load:   ${config.concurrency} conc x ${config.processes} cores = ${config.concurrency*config.processes} concurrent`);
   console.log(`Total:  ${config.total} requests`);
