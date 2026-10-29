@@ -251,8 +251,7 @@ class GoHttp {
 
           res.on('error', (err) => resolve({ ok: false, error: err, status: 0 }));
         } else {
-          // 传统处理方式
-          if (opts.encoding) res.setEncoding(opts.encoding);
+          // 传统处理方式：data 始终是 Buffer（不在此 setEncoding，否则 chunk 变字符串会使 Buffer.concat 抛错）
           const chunks = [];
           let totalLen = 0;
 
@@ -276,8 +275,8 @@ class GoHttp {
               ok: res.statusCode >= 200 && res.statusCode < 400,
               error: null,
               timeout: false,
-              text: (encoding = 'utf8') => dataBuf.toString(encoding),
-              json: (encoding = 'utf8') => JSON.parse(dataBuf.toString(encoding)),
+              text: (encoding = opts.encoding || 'utf8') => dataBuf.toString(encoding),
+              json: (encoding = opts.encoding || 'utf8') => JSON.parse(dataBuf.toString(encoding)),
               blob: () => dataBuf
             };
             resolve(ret);

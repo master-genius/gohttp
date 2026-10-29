@@ -247,8 +247,8 @@ class GoHttp2 {
         status: 0,
         ok: false,
         data: null, // Buffer
-        text: () => (response.data ? response.data.toString() : ''),
-        json: () => JSON.parse(response.data.toString()),
+        text: (encoding = reqobj.encoding || 'utf8') => (response.data ? response.data.toString(encoding) : ''),
+        json: (encoding = reqobj.encoding || 'utf8') => JSON.parse(response.data.toString(encoding)),
         blob: () => {
           return response.data
         }
@@ -269,6 +269,9 @@ class GoHttp2 {
           if (isSSEType) {
             // 使用SSE回调处理
             let sse_options = { headers, status: response.status };
+
+            // 与 gohttp.js 一致：指定 encoding 时由流式解码器处理，回调收到完整字符的字符串
+            if (reqobj.encoding) req.setEncoding(reqobj.encoding);
 
             req.on('data', (chunk) => {
               reqobj.sseCallback(chunk, sse_options);
