@@ -200,7 +200,7 @@ try {
 *   客户端创建后立即建立连接，**所有请求共用这一条连接**（多路复用），可以放心并发发送大量请求。
 *   URL 里的路径会作为前缀：`http2Connect('https://host/v1')` 后，`client.get({ path: '/users' })` 请求的是 `/v1/users`。传 `withoutPrefix: true` 可以不加前缀。
 *   一定要调用 `close()`，否则进程不会退出。
-*   连接断开期间发出的请求会等待连接恢复，最多 5 秒，之后以 `Connection timeout or failed` 失败。
+*   连接断开期间发出的请求会等待连接恢复，等待上限由 `connectTimeout` 控制（默认 5 秒）。超时后以最近一次的连接错误（如 `ECONNREFUSED`）拒绝，没有则为 `Connection timeout or failed`。
 
 ### 客户端选项
 
@@ -213,6 +213,7 @@ try {
 | `connect` | Object | - | 原样传给 Node.js `http2.connect` 的连接选项，见下文 |
 | `keepalive` | Boolean | `true` | 连接断开后自动重连 |
 | `reconnDelay` | Number | `1000` | 重连前的等待时间（毫秒） |
+| `connectTimeout` | Number | `5000` | 连接断开期间，请求等待连接恢复的上限（毫秒）；`0` 表示一直等。`keepalive: false` 的客户端不会重连，此时 `0` 在连不上时直接失败 |
 | `maxBody` | Number | `209715200` | 响应体上限（字节），超过则以 `Response too large` 拒绝 |
 | `checkServerIdentity` | Function | - | 自定义 TLS 服务端身份校验 |
 | `debug` | Boolean | `false` | 打印连接事件日志 |

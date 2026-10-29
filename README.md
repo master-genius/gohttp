@@ -200,7 +200,7 @@ try {
 *   The connection is opened as soon as the client is created, and **all requests share it** (multiplexing), so send as many concurrent requests as you like.
 *   The path of the URL becomes a prefix: with `http2Connect('https://host/v1')`, `client.get({ path: '/users' })` requests `/v1/users`. Use `withoutPrefix: true` to skip it.
 *   Always call `close()`. Without it the process never exits.
-*   A request made while the connection is down waits up to 5 seconds for it, then fails with `Connection timeout or failed`.
+*   A request made while the connection is down waits for it, up to `connectTimeout` (5 seconds by default). After that it rejects with the latest connection error (such as `ECONNREFUSED`), or `Connection timeout or failed` if there is none.
 
 ### Client options
 
@@ -213,6 +213,7 @@ try {
 | `connect` | Object | - | Connection options passed as is to Node.js `http2.connect`, see below. |
 | `keepalive` | Boolean | `true` | Reconnect automatically after the connection drops. |
 | `reconnDelay` | Number | `1000` | Delay before reconnecting, in ms. |
+| `connectTimeout` | Number | `5000` | How long a request waits for the connection to come back while it is down, in ms. `0` waits indefinitely. A client with `keepalive: false` does not reconnect, so `0` fails right away if it cannot connect. |
 | `maxBody` | Number | `209715200` | Largest response body (bytes). Larger responses reject with `Response too large`. |
 | `checkServerIdentity` | Function | - | Custom TLS server identity check. |
 | `debug` | Boolean | `false` | Log connection events. |

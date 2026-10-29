@@ -32,11 +32,13 @@ class GoHttp2 {
       timeout: 35000,
       keepalive: true,
       reconnDelay: 1000,
+      connectTimeout: 5000, // 请求等待连接恢复的上限（毫秒），0 表示不限制
       debug: false,
       ...options
     };
 
     if (this.options.timeout === undefined) this.options.timeout = 35000;
+    if (this.options.connectTimeout === undefined) this.options.connectTimeout = 5000;
 
     if (!this.options.verifyCert) {
       this.options.rejectUnauthorized = false;
@@ -171,14 +173,17 @@ class GoHttp2 {
     // 如果断开了，尝试触发连接
     if (!this.connecting) this._connect();
 
-    // 轮询等待 (比 EventEmitter 更简单且不易内存泄漏)
-    let waitCount = 0;
-    while (waitCount < 50) { // 最多等 5秒 (50 * 100ms)
+    // 轮询等待 (比 EventEmitter 更简单且不易内存泄漏)，直到连接可用或超过 connectTimeout
+    const limit = this.options.connectTimeout;
+    const deadline = limit > 0 ? Date.now() + limit : Infinity;
+    while (Date.now() < deadline) {
       await new Promise(r => setTimeout(r, 100));
+      if (this.closed) throw new Error('Client is closed');
       if (this.session && !this.session.destroyed && !this.session.closed) {
         return this.session;
       }
-      waitCount++;
+      // 不限时等待时，不会自动重连的客户端连不上就直接失败，避免永远挂起
+      if (limit === 0 && !this.options.keepalive && !this.connecting && !this._reconnectTimer) break;
     }
     throw this._connectError || new Error('Connection timeout or failed');
   }
