@@ -5,6 +5,8 @@ const { StringDecoder } = require('string_decoder');
 // 规范约定：没有 event 字段的事件，类型就是 message
 const DEFAULT_EVENT = 'message';
 
+const NEWLINE = /[\r\n]/;
+
 /**
  * SSE 流式解析器（遵循 WHATWG EventSource 的解析规则）
  *
@@ -17,7 +19,7 @@ const DEFAULT_EVENT = 'message';
  *   content data 文本（多行 data 用 \n 连接）；json 选项开启时为 JSON.parse 的结果
  *   id      最近一次 id 字段的值（规范里的 lastEventId，跨事件保持）
  *   retry   本事件块里声明的重连间隔（毫秒），没有则为 undefined
- *   raw     本事件块的原始文本行
+ *   raw     本事件块的字段行原文（不含注释行）
  */
 class SSEParser {
   /**
@@ -143,7 +145,8 @@ class SSEParser {
 
   _resetStream() {
     this._decoder = new StringDecoder('utf8');
-    this._buf = '';        // 尚未遇到换行的残余文本
+    this._parts = [];      // 尚未遇到换行的残余文本片段（遇到换行再合并，避免长行被切成小块时反复拼接）
+    this._held = false;    // 残余文本末尾是否留着一个孤立的 \r（等下一块判断是不是 \r\n）
     this._started = false; // 是否已处理过流的第一块（用于去掉 BOM）
     this._event = '';
     this._data = [];
@@ -160,17 +163,26 @@ class SSEParser {
       if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1); // 流开头的 BOM 忽略
     }
 
-    const s = this._buf + text;
+    // 快路径：这一块里没有换行，也没有待判断的 \r，只缓存，不拼接也不扫描
+    if (!final && !this._held && !NEWLINE.test(text)) {
+      if (text) this._parts.push(text);
+      return out;
+    }
+
+    const s = this._parts.length ? this._parts.join('') + text : text;
+    this._parts = [];
+    this._held = false;
+
     const re = /\r\n|\r|\n/g; // 每次新建，避免处理器里重入时共享 lastIndex
     let pos = 0;
     let m;
     while ((m = re.exec(s)) !== null) {
       // 块末尾孤立的 \r 可能是被拆开的 \r\n，留到下一块再判断
-      if (m[0] === '\r' && m.index + 1 === s.length && !final) break;
+      if (m[0] === '\r' && m.index + 1 === s.length && !final) { this._held = true; break; }
       this._line(s.slice(pos, m.index), out);
       pos = m.index + m[0].length;
     }
-    this._buf = s.slice(pos);
+    if (pos < s.length) this._parts.push(s.slice(pos));
     return out;
   }
 
@@ -179,8 +191,8 @@ class SSEParser {
       this._dispatch(out); // 空行：一个事件结束
       return;
     }
+    if (line[0] === ':') return; // 注释行（常用作心跳）：不属于事件内容，也不进 raw，否则没有空行收尾的心跳流会让 raw 无限增长
     this._raw.push(line);
-    if (line[0] === ':') return; // 注释行（常用作心跳）
 
     const idx = line.indexOf(':');
     let field = line;

@@ -438,7 +438,7 @@ await client.post({ path: '/chat', body: { prompt: 'hello' }, sseCallback: (chun
 | `content` | `data:` 的文本，多行 `data:` 用 `\n` 连接；`json: true` 时为 `JSON.parse` 的结果 |
 | `id` | 流中最近一次 `id:` 的值（即 `lastEventId`），会延续到后续事件 |
 | `retry` | 该事件声明了 `retry:` 时为重连间隔（毫秒），否则为 `undefined` |
-| `raw` | 该事件的原始文本行 |
+| `raw` | 该事件块的字段行原文（用 `\n` 连接，不含注释行） |
 | `error` | 仅在 `json: true` 且解析失败时存在（此时 `content` 保持原字符串） |
 
 **构造选项**

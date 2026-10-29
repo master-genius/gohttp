@@ -438,7 +438,7 @@ await client.post({ path: '/chat', body: { prompt: 'hello' }, sseCallback: (chun
 | `content` | The `data:` text; several `data:` lines are joined with `\n`. With `json: true` it is the `JSON.parse` result. |
 | `id` | The latest `id:` value seen on the stream (`lastEventId`). It carries over to later events. |
 | `retry` | Reconnection delay in ms if this event declared `retry:`, otherwise `undefined`. |
-| `raw` | The raw text lines of this event. |
+| `raw` | The field lines of this event block as received, joined with `\n` (comment lines are not included). |
 | `error` | Only present when `json: true` parsing failed (`content` then stays the original string). |
 
 **Constructor options**
