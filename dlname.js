@@ -43,6 +43,30 @@ function decodeExtValue(v) {
   return '';
 }
 
+// buffer.isUtf8 不抛异常、原生校验（Node 18.14 / 19.4 起有）；没有时回退到严格解码器，ignoreBOM 让两条路径对 BOM 的处理一致
+const { isUtf8 } = require('node:buffer');
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+// Node 把响应头按 latin1 解码，服务端在 filename="..." 里直接放的 UTF-8 字节会变成 "æ¥å" 这样的乱码。
+// 值里全是 latin1 范围的字符且含高位字节时，把它们当作 UTF-8 严格解码；
+// 不是合法 UTF-8（例如真正的 latin1 文件名 café）就保持原样。超出 latin1 范围的字符说明已经是 Unicode，也不动
+function fixRawUtf8(s) {
+  let high = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c > 255) return s;
+    if (c > 127) high = true;
+  }
+  if (!high) return s; // 纯 ASCII：一遍扫完直接返回
+  const buf = Buffer.from(s, 'latin1');
+  if (isUtf8) return isUtf8(buf) ? buf.toString('utf8') : s;
+  try {
+    return UTF8.decode(buf);
+  } catch (e) {
+    return s;
+  }
+}
+
 // 按 RFC 6266 逐个读取 Content-Disposition 的参数，取出文件名（未做任何安全处理）：
 //   - 单遍扫描，不用正则回溯，耗时与头长度成线性关系
 //   - 参数名整词匹配（不会把 xfilename 或别的参数值里的 filename= 当成文件名）
@@ -105,7 +129,7 @@ function parseFilename(cd) {
       seenPlain = true;
     }
   }
-  return plain;
+  return fixRawUtf8(plain);
 }
 
 // 从 Content-Disposition 取下载文件名（H1 / H2 共用）。
