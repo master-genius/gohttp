@@ -8,6 +8,7 @@ const { URL, URLSearchParams } = require('node:url');
 const BodyMaker = require('./bodymaker.js');
 const { pickTlsOptions } = require('./tlsopts.js');
 const { downloadFilename, createUniqueFile } = require('./dlname.js');
+const { MAX_REDIRECTS, isRedirectStatus, checkMode, redirectError, nextMethod, cleanHeaders, resolveLocation } = require('./redirect.js');
 
 // --------------------------------------------------------------------------
 // 内部工具函数：替代 fmtpath.js
@@ -43,6 +44,19 @@ const globalInsecureAgent = new https.Agent({
   ...agentOptions,
   rejectUnauthorized: false
 });
+
+// 当前请求的完整地址（相对 Location 以它为基准，也用于 res.url）
+function urlOf(o) {
+  return `${o.protocol || 'http:'}//${o.hostname || o.host || 'localhost'}${o.port ? ':' + o.port : ''}${o.path || '/'}`;
+}
+
+function finish(res, o, redirected) {
+  if (res !== null && typeof res === 'object') {
+    res.url = urlOf(o);
+    res.redirected = redirected;
+  }
+  return res;
+}
 
 // --------------------------------------------------------------------------
 // 2. GoHttp 主类
@@ -148,12 +162,15 @@ class GoHttp {
     const perRequestVerify = opts.verifyCert !== undefined && opts.verifyCert !== null;
     if (perRequestVerify && opts.protocol === 'https:') opts.rejectUnauthorized = !!opts.verifyCert;
 
+    // redirect：follow（默认）/ manual / error，写错在发请求之前就报错
+    opts.redirect = checkMode(opts.redirect);
+
     if (!opts.headers) opts.headers = {};
 
     const method = (opts.method || 'GET').toUpperCase();
     opts.method = method;
 
-    const postState = { isPost: false, bodyStream: null };
+    const postState = { isPost: false, bodyStream: null, rebuild: null };
 
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && (opts.body || opts.rawBody)) {
       postState.isPost = true;
@@ -175,6 +192,8 @@ class GoHttp {
         opts.headers['content-type'] = `multipart/form-data; boundary=${boundary}`;
         opts.headers['content-length'] = length;
         postState.bodyStream = this.bodymaker.makeUploadStream(opts.body, boundary);
+        // 文件是按路径读取的，307 / 308 需要重发时可以重新生成一个同样的流
+        postState.rebuild = () => this.bodymaker.makeUploadStream(opts.body, boundary);
       }
       else if (contentType === 'application/x-www-form-urlencoded') {
         // 替代 qs.js
@@ -201,22 +220,92 @@ class GoHttp {
       }
     }
 
-    if (!opts.agent) {
-      if (opts.protocol === 'https:') {
-        const insecure = perRequestVerify
-          ? !opts.verifyCert
-          : (!this.config.verifyCert || opts.rejectUnauthorized === false);
-        opts.agent = insecure ? globalInsecureAgent : globalHttpsAgent;
-      } else {
-        opts.agent = globalHttpAgent;
-      }
-    }
+    const ownAgent = !opts.agent;
+    if (ownAgent) opts.agent = this._pickAgent(opts, perRequestVerify);
 
-    if (options && options.isDownload) {
-      return this._coreDownload(opts, postState);
+    const isDownload = !!(options && options.isDownload);
+    const res = await (isDownload ? this._coreDownload(opts, postState) : this._coreRequest(opts, postState));
+
+    // 绝大多数请求走这里：不是重定向（或 manual）就直接返回
+    if (opts.redirect === 'manual' || !res || !isRedirectStatus(res.status)) return finish(res, opts, false);
+    return this._followRedirects(res, opts, postState, isDownload, ownAgent, perRequestVerify);
+  }
+
+  _pickAgent(opts, perRequestVerify) {
+    if (opts.protocol !== 'https:') return globalHttpAgent;
+    const insecure = perRequestVerify
+      ? !opts.verifyCert
+      : (!this.config.verifyCert || opts.rejectUnauthorized === false);
+    return insecure ? globalInsecureAgent : globalHttpsAgent;
+  }
+
+  // 自动跟随重定向。最多 MAX_REDIRECTS 次，第 4 次仍是重定向就报错。
+  // 没有可用 Location 的 3xx 无法跟随，原样返回；下载则按失败处理
+  async _followRedirects(res, opts, postState, isDownload, ownAgent, perRequestVerify) {
+    let hops = 0;
+    for (;;) {
+      if (opts.redirect === 'error') {
+        throw redirectError('ERR_REDIRECT', `Redirect not allowed: ${res.status}`, res.status);
+      }
+      let base = null;
+      try { base = new URL(urlOf(opts)); } catch (e) { /* 地址无法解析，按无法跟随处理 */ }
+      const target = base && resolveLocation(base, res.headers.location);
+      if (!target) {
+        if (isDownload) throw new Error(`Download failed: ${res.status}`);
+        return finish(res, opts, hops > 0);
+      }
+      if (hops >= MAX_REDIRECTS) {
+        throw redirectError('ERR_TOO_MANY_REDIRECTS', `Too many redirects (max ${MAX_REDIRECTS})`, res.status);
+      }
+      const next = this._nextHop(opts, postState, res.status, base, target, ownAgent, perRequestVerify);
+      hops++;
+      opts = next.opts;
+      postState = next.postState;
+      res = await (isDownload ? this._coreDownload(opts, postState) : this._coreRequest(opts, postState));
+      if (!res || !isRedirectStatus(res.status)) return finish(res, opts, true);
     }
-    
-    return this._coreRequest(opts, postState);
+  }
+
+  // 生成下一跳的请求参数
+  _nextHop(opts, postState, status, base, target, ownAgent, perRequestVerify) {
+    const crossOrigin = target.origin !== base.origin;
+    const method = nextMethod(status, opts.method);
+    const dropBody = method !== opts.method;
+    const hasBody = postState.isPost && !!postState.bodyStream;
+    const isStream = hasBody && typeof postState.bodyStream.pipe === 'function';
+
+    const o = { ...opts, method, headers: cleanHeaders(opts.headers, dropBody, crossOrigin) };
+    o.protocol = target.protocol;
+    o.hostname = target.hostname;
+    o.port = target.port;
+    o.path = target.pathname + target.search;
+    o.pathname = target.pathname;
+    o.search = target.search;
+    o.hash = target.hash;
+    if (crossOrigin) {
+      delete o.socketPath;
+      delete o.auth;
+      delete o.servername;
+    }
+    if (target.protocol === 'https:') {
+      if (opts.protocol !== 'https:') {
+        // 从 http 跳到 https：补上实例级的证书选项，规则与 parseUrl 一致
+        Object.assign(o, { ...this._tls, ...o });
+        if (!this.config.verifyCert && o.rejectUnauthorized === undefined) o.rejectUnauthorized = false;
+      }
+      if (perRequestVerify) o.rejectUnauthorized = !!o.verifyCert;
+    }
+    if (ownAgent || target.protocol !== opts.protocol) o.agent = this._pickAgent(o, perRequestVerify);
+
+    let nextPost = { isPost: false, bodyStream: null, rebuild: null };
+    if (hasBody && !dropBody) {
+      nextPost = isStream
+        ? { isPost: true, bodyStream: postState.rebuild(), rebuild: postState.rebuild }
+        : postState; // Buffer 可以原样重发
+    }
+    // 旧的上传流不再使用，关掉它，避免文件句柄一直占着
+    if (isStream && typeof postState.bodyStream.destroy === 'function') postState.bodyStream.destroy();
+    return { opts: o, postState: nextPost };
   }
 
   _coreRequest(opts, postState) {
@@ -230,7 +319,7 @@ class GoHttp {
                      (contentType.includes('text/plain') && opts.sse && res.statusCode < 300);
 
         // 如果指定了sseCallback且是SSE响应，则使用流式处理
-        if (opts.sseCallback && isSSE) {
+        if (opts.sseCallback && isSSE && !((opts.redirect === 'follow' || opts.redirect === 'error') && isRedirectStatus(res.statusCode))) {
           if (opts.encoding) res.setEncoding(opts.encoding);
 
           let sse_options = {headers: res.headers, status: res.statusCode};
@@ -354,10 +443,15 @@ class GoHttp {
       };
 
       const req = lib.request(opts, (res) => {
-        if (res.statusCode >= 400) {
+        if (res.statusCode >= 300) {
           settled = true;
           res.resume(); // 丢弃响应体，让连接回到连接池
-          reject(new Error(`Download failed: ${res.statusCode}`));
+          // 会被跟随的重定向交给 request() 处理；其余 3xx / 4xx / 5xx 都按失败处理，不能把它们的内容存成文件
+          if ((opts.redirect === 'follow' || opts.redirect === 'error') && isRedirectStatus(res.statusCode)) {
+            resolve({ status: res.statusCode, headers: res.headers, redirect: true });
+          } else {
+            reject(new Error(`Download failed: ${res.statusCode}`));
+          }
           return;
         }
 

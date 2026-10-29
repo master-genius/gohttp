@@ -116,7 +116,8 @@ if (config.data) {
 async function sendRequest(client, isH2) {
   const opts = {
     method: config.method,
-    headers: { ...config.headers }
+    headers: { ...config.headers },
+    redirect: 'manual' // 压测不跟随重定向：一次计量对应一次请求
   };
 
   if (config.file) {

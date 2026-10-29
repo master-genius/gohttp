@@ -111,8 +111,18 @@ class BodyMaker {
               // 管道流传输文件数据
               await new Promise((resolve, reject) => {
                 const fileStream = fs.createReadStream(filePath);
-                fileStream.on('error', reject);
+                // 上传被放弃（流被销毁，例如收到重定向后不再发送）时同步关闭文件，否则文件句柄会一直占着
+                const onClose = () => {
+                  fileStream.destroy();
+                  reject(new Error('Upload stream closed'));
+                };
+                pass.once('close', onClose);
+                fileStream.on('error', (err) => {
+                   pass.off('close', onClose);
+                   reject(err);
+                });
                 fileStream.on('end', () => {
+                   pass.off('close', onClose);
                    pass.write(CRLF); // 文件结束后的换行
                    resolve();
                 });

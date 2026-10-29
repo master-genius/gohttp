@@ -169,4 +169,4 @@ function createUniqueFile(dir, filename) {
   }
 }
 
-module.exports = { downloadFilename, parseFilename, createUniqueFile };
+module.exports = { downloadFilename, parseFilename, createUniqueFile, fixRawUtf8 };

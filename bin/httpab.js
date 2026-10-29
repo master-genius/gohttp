@@ -56,7 +56,7 @@ if (cluster.isWorker) {
         remaining--;
         try {
           let r;
-          const opts = { method: config.method, headers: { ...config.headers } };
+          const opts = { method: config.method, headers: { ...config.headers }, redirect: 'manual' }; // 压测不跟随重定向：一次计量对应一次请求
           if (config.file) {
               if (!isH2) {
                 r = await client.up(config.url, {

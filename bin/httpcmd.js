@@ -149,7 +149,9 @@ if (config.data) {
 async function sendRequest(client, isH2 = false) {
   const opts = {
     method: config.method,
-    headers: { ...config.headers } // 浅拷贝
+    headers: { ...config.headers }, // 浅拷贝
+    // 单次请求跟随重定向；压测模式不跟随，一次计量对应一次请求
+    redirect: (config.concurrency > 1 || config.total > 1) ? 'manual' : 'follow'
   };
 
   // 构造请求参数
