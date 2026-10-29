@@ -98,11 +98,12 @@ await hcli.post('https://api.example.com/form', {
 | `rawBody` | Buffer \| String | - | Sent as is. No `Content-Type` is set for you. Use this for binary data. |
 | `timeout` | Number | `35000` | Timeout in ms (no data for this long). `0` disables it. |
 | `rejectUnauthorized` | Boolean | - | `false` skips server certificate verification for this request. |
+| `cert`, `key`, `ca`, `pfx`, `passphrase` | - | - | TLS certificates for this request, see [HTTPS & Certificates](#-https--certificates). |
 | `sseCallback` | Function | - | Receive the response as a stream, see [SSE](#-sse-streaming--sseparser). |
 | `sse` | Boolean | - | Also treat a `text/plain` response as an SSE stream. |
 | `encoding` | String | - | Decoding for stream chunks and for `res.text()` / `res.json()`, see [SSE](#-sse-streaming--sseparser). |
 
-Any other option is passed through to Node.js `http.request` / `https.request` (for example `agent`, `ca`, or `cert` / `key` as PEM `Buffer`s).
+Any other option is passed through to Node.js `http.request` / `https.request` (for example `agent`).
 
 **How `body` is sent**
 
@@ -111,7 +112,7 @@ Any other option is passed through to Node.js `http.request` / `https.request` (
 | Object | JSON. `Content-Type: application/json` is added unless you set one. |
 | Object + `content-type: application/x-www-form-urlencoded` | URL-encoded form. |
 | String | The string as is (no `Content-Type` added). |
-| Buffer | **Do not pass a Buffer as `body`** on HTTP/1.1, it would be serialized as JSON. Use `rawBody`. |
+| Buffer | Sent as is (no `Content-Type` added), same as `rawBody`. |
 
 ### Response
 
@@ -204,12 +205,33 @@ try {
 | :--- | :--- | :--- | :--- |
 | `verifyCert` | Boolean | `true` | `false` skips server certificate verification for the whole connection. |
 | `rejectUnauthorized` | Boolean | `true` | Same as above at the TLS level (set to `false` automatically by `verifyCert: false`). |
-| `timeout` | Number | `35000` | Default request timeout in ms. |
+| `timeout` | Number | `35000` | Default request timeout in ms. `0` disables it. |
+| `cert`, `key`, `ca`, `pfx`, `passphrase` | - | - | Client certificate and custom CA, see [HTTPS & Certificates](#-https--certificates). |
+| `connect` | Object | - | Connection options passed as is to Node.js `http2.connect`, see below. |
 | `keepalive` | Boolean | `true` | Reconnect automatically after the connection drops. |
 | `reconnDelay` | Number | `1000` | Delay before reconnecting, in ms. |
 | `maxBody` | Number | `209715200` | Largest response body (bytes). Larger responses reject with `Response too large`. |
 | `checkServerIdentity` | Function | - | Custom TLS server identity check. |
 | `debug` | Boolean | `false` | Log connection events. |
+
+**`connect`: the full set of connection options**
+
+The `connect` object is handed as is to Node.js `http2.connect`. That function takes TLS options (`servername`, `minVersion`, `ciphers`, ...) and HTTP/2 session options (`settings`, `maxSessionMemory`, `remoteCustomSettings`, ...) in **one object**, and all of them work here. See the `http2.connect()` section of the official Node.js documentation for their meaning.
+
+```javascript
+const client = http2Connect('https://api.example.com', {
+  timeout: 20000,                       // a gohttp option: request timeout
+  connect: {                            // Node.js connection options
+    servername: 'api.example.com',
+    minVersion: 'TLSv1.3',
+    settings: { maxConcurrentStreams: 50 }
+  }
+});
+```
+
+*   Values in `connect` win over gohttp's own equivalent options.
+*   `connect.settings` is merged with the defaults (server push off, 6 MB initial window): give only the entries you want to change.
+*   Keep gohttp's own options (`timeout`, `keepalive`, `debug`, ...) out of `connect`: for example `connect.timeout` is a different, socket-level setting and has nothing to do with the request timeout.
 
 ### Methods and request options
 
@@ -235,8 +257,6 @@ Request options are given in one object:
 
 `upload`, `up` and `download` work like their HTTP/1.1 counterparts (see above) with these differences: `download` resolves to `{ ok: true, path }` with the saved file path and rejects with `Download failed with status: <status>` for `>= 400`.
 
-> `DELETE` requests cannot carry a body on HTTP/2 (it throws `ERR_STREAM_WRITE_AFTER_END`).
-
 ### Response
 
 | Property | Description |
@@ -247,37 +267,56 @@ Request options are given in one object:
 | `data` | Body as a `Buffer`. |
 | `text(encoding)`, `json(encoding)`, `blob()` | Same as HTTP/1.1. |
 
-HTTP/2 responses have no `length`, `timeout` or `error` property.
+HTTP/2 responses have no `length` property. When a request times out, the result carries `timeout: true` and `error` (see [Errors & Timeouts](#-errors--timeouts)).
 
 ---
 
 ## 🔐 HTTPS & Certificates
 
-| Goal | HTTP/1.1 | HTTP/2 |
+Both protocols use the same certificate options:
+
+| Option | Description |
+| :--- | :--- |
+| `cert`, `key` | Client certificate and private key (mutual TLS). |
+| `ca` | Trusted CA certificate(s), may be an array. When set it **replaces** the default system roots. |
+| `pfx`, `passphrase` | A PKCS#12 certificate, and the passphrase of the private key or `pfx`. |
+| `verifyCert` | `false` skips server certificate verification (default `true`). |
+
+The value of `cert`, `key`, `ca` and `pfx` may be a **file path**, **PEM text** or a **`Buffer`**. A wrong file path throws immediately instead of silently sending no certificate.
+
+| Where | HTTP/1.1 | HTTP/2 |
 | :--- | :--- | :--- |
-| Skip server certificate verification | `new GoHttp({ verifyCert: false })` for the instance, or `rejectUnauthorized: false` on a single request | `http2Connect(url, { verifyCert: false })` (the whole connection) |
-| Client certificate (mutual TLS) | `new GoHttp({ cert: './client.pem', key: './client.key' })` (file paths), or `cert` / `key` as PEM `Buffer`s on a single request | Not supported |
+| When creating | `new GoHttp({ cert, key, ca })` | `http2Connect(url, { cert, key, ca })` |
+| On a single request | Supported: `hcli.get(url, { cert, key, ca })` | **Not supported** (see below) |
+| Skip server certificate verification | `verifyCert: false` on the instance; `rejectUnauthorized: false` on a single request | `http2Connect(url, { verifyCert: false })` (the whole connection) |
 
 ```javascript
-const { GoHttp } = require('gohttp');
+const { GoHttp, http2Connect } = require('gohttp');
 
-// Mutual TLS: the files are read once when the instance is created
-const secure = new GoHttp({ cert: './client.pem', key: './client.key' });
+// HTTP/1.1 mutual TLS
+const secure = new GoHttp({ cert: './client.pem', key: './client.key', ca: './ca.pem' });
 await secure.get('https://internal.example.com/api');
 
-// A single request with a PEM buffer
+// HTTP/1.1 single request
 await hcli.get('https://internal.example.com/api', {
   cert: fs.readFileSync('./client.pem'),
   key: fs.readFileSync('./client.key')
+});
+
+// HTTP/2 mutual TLS
+const client = http2Connect('https://internal.example.com', {
+  cert: './client.pem', key: './client.key', ca: './ca.pem'
 });
 ```
 
 Notes:
 
+*   The client certificate and the server verification are independent: with `verifyCert: false` the configured client certificate is still sent.
 *   On HTTP/1.1 a per-request `verifyCert` option is ignored; use `rejectUnauthorized`.
-*   Instance-level `cert` / `key` are used for URLs given as strings, and only while `verifyCert` is `true`: combining a client certificate with `verifyCert: false` sends no client certificate.
-*   To trust a private CA, set the `NODE_EXTRA_CA_CERTS` environment variable (a Node.js feature), or pass `ca` in the request options on HTTP/1.1.
+*   Instance-level `cert` / `key` apply to string URLs and to object URLs such as `{ protocol: 'https:', hostname, ... }`.
+*   To trust a private CA, pass `ca`, or set the `NODE_EXTRA_CA_CERTS` environment variable (a Node.js feature, works for both protocols).
 *   HTTP/2 certificate settings belong to the connection, because the TLS handshake happens once per connection and every request reuses it. They cannot differ per request: create one client per setting.
+*   When the HTTP/2 TLS handshake fails (for example the server certificate is not trusted), requests reject with the real error, such as `UNABLE_TO_VERIFY_LEAF_SIGNATURE`.
 
 ---
 
@@ -286,13 +325,14 @@ Notes:
 | Situation | HTTP/1.1 | HTTP/2 |
 | :--- | :--- | :--- |
 | `4xx` / `5xx` response | Resolves, `ok` is `false` | Same |
-| Connection failed (refused, DNS, TLS...) | Rejects (`ECONNREFUSED`, ...) | Rejects (the code may be a generic `ERR_HTTP2_STREAM_CANCEL`) |
-| Timeout before any response | Resolves with `{ ok: false, timeout: true, status: 0 }` | Resolves with `ok: false`, `status: 0` |
-| Timeout while the body is being received | Resolves with `{ ok: false, timeout: true, status: 0 }` | Resolves with `ok: true` and **the partial data received so far**: check the length yourself if you need to detect truncation |
+| Connection failed (refused, DNS, TLS...) | Rejects (`ECONNREFUSED`, ...) | Rejects (the code is the real cause, such as `ECONNREFUSED` or `UNABLE_TO_VERIFY_LEAF_SIGNATURE`) |
+| Timeout (whether or not the headers arrived) | Resolves with `{ ok: false, timeout: true, error, status: 0 }`, without the partial data | Same |
 | Response larger than the limit | Rejects (`Response body too large`, fixed at 100 MB) | Rejects (`Response too large`, `maxBody` option) |
 | Request carries `sseCallback` | See [SSE error handling](#error-handling) | Same |
 
-The default timeout is **35 seconds** for both protocols. It counts time without any data, not the total time, so a long download that keeps receiving data does not time out. Use `timeout: 0` on HTTP/1.1 to disable it.
+The default timeout is **35 seconds** for both protocols. It counts time without any data, not the total time, so a long response that keeps receiving data does not time out. `timeout: 0` disables it on both protocols (on HTTP/2 both the client option and the per-request option).
+
+Note: the timeout of `download` is not reliable. It never fires when the server does not respond at all; when the transfer stalls halfway, HTTP/2 yields a truncated file but returns `ok: true`, and HTTP/1.1 waits forever. Check the file size yourself for important downloads.
 
 ---
 

@@ -98,11 +98,12 @@ await hcli.post('https://api.example.com/form', {
 | `rawBody` | Buffer \| String | - | 原样发送，不会自动设置 `Content-Type`，发送二进制数据请用它 |
 | `timeout` | Number | `35000` | 超时（毫秒），指这么长时间没有收到数据；`0` 表示不限制 |
 | `rejectUnauthorized` | Boolean | - | `false` 表示本次请求跳过服务端证书校验 |
+| `cert`、`key`、`ca`、`pfx`、`passphrase` | - | - | 本次请求的 TLS 证书，见 [HTTPS 与证书](#-https-与证书) |
 | `sseCallback` | Function | - | 以流的方式接收响应，见 [SSE](#-sse-流式接收与-sseparser) |
 | `sse` | Boolean | - | 让 `text/plain` 响应也按 SSE 流处理 |
 | `encoding` | String | - | 流数据块以及 `res.text()` / `res.json()` 的解码方式，见 [SSE](#-sse-流式接收与-sseparser) |
 
-其余选项会原样传给 Node.js 的 `http.request` / `https.request`（例如 `agent`、`ca`，以及 PEM `Buffer` 形式的 `cert` / `key`）。
+其余选项会原样传给 Node.js 的 `http.request` / `https.request`（例如 `agent`）。
 
 **`body` 的发送规则**
 
@@ -111,7 +112,7 @@ await hcli.post('https://api.example.com/form', {
 | Object | JSON。未设置 `Content-Type` 时自动加上 `application/json` |
 | Object + `content-type: application/x-www-form-urlencoded` | URL 编码的表单 |
 | String | 原样发送字符串（不会自动加 `Content-Type`） |
-| Buffer | HTTP/1.1 下**不要把 Buffer 传给 `body`**，它会被序列化成 JSON。请改用 `rawBody` |
+| Buffer | 原样发送（不会自动加 `Content-Type`），等同于 `rawBody` |
 
 ### 响应对象
 
@@ -204,12 +205,33 @@ try {
 | :--- | :--- | :--- | :--- |
 | `verifyCert` | Boolean | `true` | `false` 表示整条连接跳过服务端证书校验 |
 | `rejectUnauthorized` | Boolean | `true` | 同上，TLS 层面的写法（`verifyCert: false` 会自动将其设为 `false`） |
-| `timeout` | Number | `35000` | 请求默认超时（毫秒） |
+| `timeout` | Number | `35000` | 请求默认超时（毫秒）；`0` 表示不限制 |
+| `cert`、`key`、`ca`、`pfx`、`passphrase` | - | - | 客户端证书与自定义 CA，见 [HTTPS 与证书](#-https-与证书) |
+| `connect` | Object | - | 原样传给 Node.js `http2.connect` 的连接选项，见下文 |
 | `keepalive` | Boolean | `true` | 连接断开后自动重连 |
 | `reconnDelay` | Number | `1000` | 重连前的等待时间（毫秒） |
 | `maxBody` | Number | `209715200` | 响应体上限（字节），超过则以 `Response too large` 拒绝 |
 | `checkServerIdentity` | Function | - | 自定义 TLS 服务端身份校验 |
 | `debug` | Boolean | `false` | 打印连接事件日志 |
+
+**`connect`：完整的连接选项**
+
+`connect` 对象会原样交给 Node.js 的 `http2.connect`。Node.js 的这个函数把 TLS 选项（`servername`、`minVersion`、`ciphers` 等）和 HTTP/2 会话选项（`settings`、`maxSessionMemory`、`remoteCustomSettings` 等）放在**同一个对象**里，全部可用，具体含义请查阅 Node.js 官方文档的 `http2.connect()` 一节。
+
+```javascript
+const client = http2Connect('https://api.example.com', {
+  timeout: 20000,                       // gohttp 的选项：请求超时
+  connect: {                            // Node.js 的连接选项
+    servername: 'api.example.com',
+    minVersion: 'TLSv1.3',
+    settings: { maxConcurrentStreams: 50 }
+  }
+});
+```
+
+*   `connect` 里的值优先于 gohttp 自己的同类选项。
+*   `connect.settings` 与默认值（关闭服务端推送、6 MB 初始窗口）合并，只写要改的项即可。
+*   gohttp 自己的选项（`timeout`、`keepalive`、`debug` 等）不要放进 `connect`：例如 `connect.timeout` 是 socket 层的另一个含义，与请求超时无关。
 
 ### 方法与请求选项
 
@@ -235,8 +257,6 @@ client.close();
 
 `upload`、`up`、`download` 的用法与 HTTP/1.1 对应方法一致（见上文），区别是：`download` 完成时的值是 `{ ok: true, path }`（带保存后的文件路径），状态码 `>= 400` 时以 `Download failed with status: <状态码>` 拒绝。
 
-> HTTP/2 下 `DELETE` 请求不能带请求体（会抛出 `ERR_STREAM_WRITE_AFTER_END`）。
-
 ### 响应对象
 
 | 属性 | 说明 |
@@ -247,37 +267,56 @@ client.close();
 | `data` | 响应体，`Buffer` |
 | `text(encoding)`、`json(encoding)`、`blob()` | 与 HTTP/1.1 相同 |
 
-HTTP/2 的响应没有 `length`、`timeout`、`error` 属性。
+HTTP/2 的响应没有 `length` 属性。请求超时时，返回值带有 `timeout: true` 和 `error`（见 [错误与超时](#-错误与超时)）。
 
 ---
 
 ## 🔐 HTTPS 与证书
 
-| 目的 | HTTP/1.1 | HTTP/2 |
+两个协议使用同样的证书选项：
+
+| 选项 | 说明 |
+| :--- | :--- |
+| `cert`、`key` | 客户端证书和私钥（双向认证） |
+| `ca` | 信任的 CA 证书，可以是数组。设置后**替代**系统默认的根证书 |
+| `pfx`、`passphrase` | PKCS#12 格式的证书，以及私钥或 `pfx` 的口令 |
+| `verifyCert` | `false` 表示不校验服务端证书（默认 `true`） |
+
+`cert`、`key`、`ca`、`pfx` 的值可以是**文件路径**、**PEM 文本**或 **`Buffer`**。文件路径写错会立即抛出异常，不会静默地不发送证书。
+
+| 位置 | HTTP/1.1 | HTTP/2 |
 | :--- | :--- | :--- |
-| 跳过服务端证书校验 | 实例级：`new GoHttp({ verifyCert: false })`；单次请求：`rejectUnauthorized: false` | `http2Connect(url, { verifyCert: false })`（对整条连接生效） |
-| 客户端证书（双向认证） | `new GoHttp({ cert: './client.pem', key: './client.key' })`（文件路径）；单次请求可传 PEM `Buffer` 形式的 `cert` / `key` | 不支持 |
+| 创建时设置 | `new GoHttp({ cert, key, ca })` | `http2Connect(url, { cert, key, ca })` |
+| 单次请求设置 | 支持：`hcli.get(url, { cert, key, ca })` | **不支持**（见下文） |
+| 跳过服务端证书校验 | 实例级 `verifyCert: false`；单次请求 `rejectUnauthorized: false` | `http2Connect(url, { verifyCert: false })`（对整条连接生效） |
 
 ```javascript
-const { GoHttp } = require('gohttp');
+const { GoHttp, http2Connect } = require('gohttp');
 
-// 双向认证：证书文件在创建实例时读取一次
-const secure = new GoHttp({ cert: './client.pem', key: './client.key' });
+// HTTP/1.1 双向认证
+const secure = new GoHttp({ cert: './client.pem', key: './client.key', ca: './ca.pem' });
 await secure.get('https://internal.example.com/api');
 
-// 单次请求传 PEM Buffer
+// HTTP/1.1 单次请求
 await hcli.get('https://internal.example.com/api', {
   cert: fs.readFileSync('./client.pem'),
   key: fs.readFileSync('./client.key')
+});
+
+// HTTP/2 双向认证
+const client = http2Connect('https://internal.example.com', {
+  cert: './client.pem', key: './client.key', ca: './ca.pem'
 });
 ```
 
 注意：
 
+*   客户端证书与是否校验服务端证书互不影响：`verifyCert: false` 时，设置的客户端证书照常发送。
 *   HTTP/1.1 下单次请求的 `verifyCert` 选项不生效，请使用 `rejectUnauthorized`。
-*   实例级的 `cert` / `key` 只对字符串形式的 URL 生效，并且要求 `verifyCert` 为 `true`：同时设置客户端证书和 `verifyCert: false` 时，不会发送客户端证书。
-*   信任私有 CA：设置环境变量 `NODE_EXTRA_CA_CERTS`（Node.js 的特性），或在 HTTP/1.1 的请求选项里传 `ca`。
+*   实例级的 `cert` / `key` 对字符串 URL 和 `{ protocol: 'https:', hostname, ... }` 形式的对象 URL 都生效。
+*   信任私有 CA：传 `ca`，或设置环境变量 `NODE_EXTRA_CA_CERTS`（Node.js 的特性，对两个协议都有效）。
 *   HTTP/2 的证书配置属于连接：TLS 握手在每条连接上只发生一次，所有请求共用，所以无法按请求区分。不同配置请创建不同的客户端。
+*   HTTP/2 的 TLS 握手失败（例如服务端证书校验未通过）时，请求会以真实的错误拒绝，例如 `UNABLE_TO_VERIFY_LEAF_SIGNATURE`。
 
 ---
 
@@ -286,13 +325,14 @@ await hcli.get('https://internal.example.com/api', {
 | 情况 | HTTP/1.1 | HTTP/2 |
 | :--- | :--- | :--- |
 | 返回 `4xx` / `5xx` | 正常返回，`ok` 为 `false` | 相同 |
-| 连接失败（拒绝、DNS、TLS 等） | 拒绝（`ECONNREFUSED` 等） | 拒绝（错误码可能是笼统的 `ERR_HTTP2_STREAM_CANCEL`） |
-| 收到响应前超时 | 正常返回 `{ ok: false, timeout: true, status: 0 }` | 正常返回，`ok: false`，`status: 0` |
-| 接收响应体过程中超时 | 正常返回 `{ ok: false, timeout: true, status: 0 }` | 正常返回 `ok: true` 和**已收到的部分数据**：需要识别截断时请自行校验长度 |
+| 连接失败（拒绝、DNS、TLS 等） | 拒绝（`ECONNREFUSED` 等） | 拒绝（错误码为真实原因，如 `ECONNREFUSED`、`UNABLE_TO_VERIFY_LEAF_SIGNATURE`） |
+| 超时（无论是否已收到响应头） | 正常返回 `{ ok: false, timeout: true, error, status: 0 }`，不含已收到的部分数据 | 相同 |
 | 响应体超过上限 | 拒绝（`Response body too large`，固定 100 MB） | 拒绝（`Response too large`，由 `maxBody` 控制） |
 | 请求带了 `sseCallback` | 见 [SSE 错误处理](#错误处理) | 相同 |
 
-两个协议的默认超时都是 **35 秒**。它计算的是没有收到任何数据的时间，而不是总耗时，所以持续有数据到达的长下载不会超时。HTTP/1.1 下传 `timeout: 0` 可以关闭超时。
+两个协议的默认超时都是 **35 秒**。它计算的是没有收到任何数据的时间，而不是总耗时，所以持续有数据到达的长响应不会超时。两个协议下传 `timeout: 0` 都可以关闭超时（HTTP/2 的客户端选项和单次请求都支持）。
+
+注意：`download` 的超时不可靠。服务端完全不响应时不会超时；传输中途停住时，HTTP/2 会得到被截断的文件却返回 `ok: true`，HTTP/1.1 会一直等待。下载重要文件请自行校验文件大小。
 
 ---
 
