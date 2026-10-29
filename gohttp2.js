@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const { URL, URLSearchParams } = require('node:url');
 const { PassThrough } = require('node:stream');
 const BodyMaker = require('./bodymaker.js');
+const { pickTlsOptions } = require('./tlsopts.js');
 
 // --------------------------------------------------------------------------
 // 工具函数
@@ -45,7 +46,11 @@ class GoHttp2 {
     }
 
     this.bodymaker = new BodyMaker(options);
-    
+
+    // 证书类选项在构造时就加载，路径写错会立刻抛出而不是在重连循环里静默失败
+    this._tls = pickTlsOptions(this.options);
+    this._connectError = null; // 最近一次会话级错误（如 TLS 校验失败），供请求失败时给出真实原因
+
     // 内部状态
     this.session = null;
     this.connecting = false;
@@ -75,13 +80,18 @@ class GoHttp2 {
 
     this.connecting = true;
 
+    const extra = this.options.connect || {};
     const connectOpts = {
       rejectUnauthorized: this.options.rejectUnauthorized,
       // 启用对端最大并发流设置
-      peerMaxConcurrentStreams: 100, 
+      peerMaxConcurrentStreams: 100,
+      ...this._tls,
+      ...extra,
+      // settings 与默认值浅合并，用户只改一项时不丢掉默认窗口大小
       settings: {
         enablePush: false,
         initialWindowSize: 6291456, // 6MB 窗口，提升大文件传输速度
+        ...extra.settings,
       }
     };
 
@@ -96,10 +106,12 @@ class GoHttp2 {
 
       this.session.on('connect', () => {
         this.connecting = false;
+        this._connectError = null;
         if (this.options.debug) console.log('[H2] Connected.');
       });
 
       this.session.on('error', (err) => {
+        this._connectError = err;
         if (this.options.debug) console.error('[H2] Session Error:', err.message);
         // Error 会触发 close，逻辑在 close 中处理
       });
@@ -122,6 +134,16 @@ class GoHttp2 {
       if (this.options.debug) console.error('[H2] Connect Throw:', err);
       this._scheduleReconnect();
     }
+  }
+
+  // 会话建立阶段失败（如 TLS 校验未通过）时，流上先收到 ERR_HTTP2_STREAM_CANCEL，
+  // 会话上的真实错误稍后才触发；此时等会话关闭后改用真实错误 reject
+  _rejectStream(err, reject, session) {
+    if (err && err.code === 'ERR_HTTP2_STREAM_CANCEL' && session && session.connecting) {
+      session.once('close', () => reject(this._connectError || err));
+      return;
+    }
+    reject(err);
   }
 
   _scheduleReconnect() {
@@ -156,7 +178,7 @@ class GoHttp2 {
       }
       waitCount++;
     }
-    throw new Error('Connection timeout or failed');
+    throw this._connectError || new Error('Connection timeout or failed');
   }
 
   // ----------------------------------------------------------------------
@@ -346,7 +368,7 @@ class GoHttp2 {
         });
       }
 
-      req.on('error', (err) => reject(err));
+      req.on('error', (err) => this._rejectStream(err, reject, session));
 
       // 发送 Body
       if (bodyStream) {
@@ -433,7 +455,7 @@ class GoHttp2 {
       });
 
       req.on('error', (err) => {
-          if (!isResolved) reject(err);
+          if (!isResolved) this._rejectStream(err, reject, req.session);
       });
 
       // 发送 Body (如下载接口需要 POST 参数)
