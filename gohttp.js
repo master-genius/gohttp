@@ -244,7 +244,7 @@ class GoHttp {
             resolve({
               status: res.statusCode,
               headers: res.headers,
-              ok: res.statusCode >= 200 && res.statusCode < 400,
+              ok: res.statusCode >= 200 && res.statusCode < 300,
               error: null,
               timeout: false,
               text: () => '', // SSE模式下不返回文本内容
@@ -277,7 +277,7 @@ class GoHttp {
               headers: res.headers,
               data: dataBuf,
               length: totalLen,
-              ok: res.statusCode >= 200 && res.statusCode < 400,
+              ok: res.statusCode >= 200 && res.statusCode < 300,
               error: null,
               timeout: false,
               text: (encoding = opts.encoding || 'utf8') => dataBuf.toString(encoding),

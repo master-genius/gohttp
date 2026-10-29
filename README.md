@@ -124,7 +124,7 @@ const res = await hcli.get(url);
 | Property | Description |
 | :--- | :--- |
 | `status` | HTTP status code. |
-| `ok` | `true` when `status` is 200-399. A `4xx` / `5xx` response does **not** throw, check `ok` or `status`. |
+| `ok` | `true` when `status` is 200-299 (same as fetch, so a `3xx` is `false`). A `4xx` / `5xx` response does **not** throw, check `ok` or `status`. |
 | `headers` | Response headers (Node.js `res.headers`). |
 | `data` | Body as a `Buffer`. |
 | `length` | Body size in bytes. |
@@ -267,7 +267,7 @@ Request options are given in one object:
 | Property | Description |
 | :--- | :--- |
 | `status` | HTTP status code. |
-| `ok` | `true` when `status` is 200-399. A `4xx` / `5xx` response does **not** throw. |
+| `ok` | `true` when `status` is 200-299 (same as fetch, so a `3xx` is `false`). A `4xx` / `5xx` response does **not** throw. |
 | `headers` | Response headers (lower-case names; includes the `:status` pseudo header). |
 | `data` | Body as a `Buffer`. |
 | `text(encoding)`, `json(encoding)`, `blob()` | Same as HTTP/1.1. |
@@ -563,7 +563,7 @@ Success: 1000
 Fail:    0
 ```
 
-> The load tools only count a request as successful when `ok` is true (status 200-399).
+> The load tools only count a request as successful when `ok` is true (status 200-299).
 
 ---
 

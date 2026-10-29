@@ -319,7 +319,7 @@ class GoHttp2 {
         req.on('response', (headers, flags) => {
           response.headers = headers;
           response.status = headers[':status'];
-          response.ok = response.status >= 200 && response.status < 400;
+          response.ok = response.status >= 200 && response.status < 300;
 
           // 检查是否为SSE响应
           const contentType = headers['content-type'] || '';
@@ -378,7 +378,7 @@ class GoHttp2 {
         req.on('response', (headers, flags) => {
           response.headers = headers;
           response.status = headers[':status'];
-          response.ok = response.status >= 200 && response.status < 400;
+          response.ok = response.status >= 200 && response.status < 300;
         });
 
         req.on('data', (chunk) => {

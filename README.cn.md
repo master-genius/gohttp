@@ -124,7 +124,7 @@ const res = await hcli.get(url);
 | 属性 | 说明 |
 | :--- | :--- |
 | `status` | HTTP 状态码 |
-| `ok` | 状态码为 200-399 时为 `true`。`4xx` / `5xx` **不会抛异常**，请检查 `ok` 或 `status` |
+| `ok` | 状态码为 200-299 时为 `true`（与 fetch 一致，`3xx` 为 `false`）。`4xx` / `5xx` **不会抛异常**，请检查 `ok` 或 `status` |
 | `headers` | 响应头（Node.js 的 `res.headers`） |
 | `data` | 响应体，`Buffer` |
 | `length` | 响应体字节数 |
@@ -267,7 +267,7 @@ client.close();
 | 属性 | 说明 |
 | :--- | :--- |
 | `status` | HTTP 状态码 |
-| `ok` | 状态码为 200-399 时为 `true`。`4xx` / `5xx` **不会抛异常** |
+| `ok` | 状态码为 200-299 时为 `true`（与 fetch 一致，`3xx` 为 `false`）。`4xx` / `5xx` **不会抛异常** |
 | `headers` | 响应头（名称为小写，包含 `:status` 伪头） |
 | `data` | 响应体，`Buffer` |
 | `text(encoding)`、`json(encoding)`、`blob()` | 与 HTTP/1.1 相同 |
@@ -563,7 +563,7 @@ Success: 1000
 Fail:    0
 ```
 
-> 压测工具只有在 `ok` 为 true（状态码 200-399）时才算请求成功。
+> 压测工具只有在 `ok` 为 true（状态码 200-299）时才算请求成功。
 
 ---
 
