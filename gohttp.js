@@ -4,10 +4,10 @@ const http = require('node:http');
 const https = require('node:https');
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const { URL, URLSearchParams } = require('node:url');
 const BodyMaker = require('./bodymaker.js');
-const { pickTlsOptions } = require('./tlsopts.js'); 
+const { pickTlsOptions } = require('./tlsopts.js');
+const { downloadFilename } = require('./dlname.js');
 
 // --------------------------------------------------------------------------
 // 内部工具函数：替代 fmtpath.js
@@ -356,19 +356,7 @@ class GoHttp {
           return;
         }
 
-        let filename = '';
-        const cd = res.headers['content-disposition'];
-        if (cd) {
-            // 简化版文件名解析
-            const utf8Match = cd.match(/filename\*=utf-8''(.+)/i);
-            if (utf8Match) {
-                filename = decodeURIComponent(utf8Match[1]);
-            } else {
-                const standardMatch = cd.match(/filename="?([^";]+)"?/i);
-                if (standardMatch) filename = standardMatch[1];
-            }
-        }
-        if (!filename) filename = crypto.createHash('md5').update(Date.now().toString()).digest('hex');
+        const filename = downloadFilename(res.headers['content-disposition']);
 
         if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
         

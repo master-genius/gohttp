@@ -3,11 +3,11 @@
 const http2 = require('node:http2');
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const { URL, URLSearchParams } = require('node:url');
 const { PassThrough } = require('node:stream');
 const BodyMaker = require('./bodymaker.js');
 const { pickTlsOptions } = require('./tlsopts.js');
+const { downloadFilename } = require('./dlname.js');
 
 // --------------------------------------------------------------------------
 // 工具函数
@@ -455,20 +455,7 @@ class GoHttp2 {
         }
 
         // 文件名解析
-        let filename = '';
-        const cd = headers['content-disposition'];
-        if (cd) {
-             const utf8Match = cd.match(/filename\*=utf-8''(.+)/i);
-             if (utf8Match) {
-                 filename = decodeURIComponent(utf8Match[1]);
-             } else {
-                 const standardMatch = cd.match(/filename="?([^";]+)"?/i);
-                 if (standardMatch) filename = standardMatch[1];
-             }
-        }
-        if (!filename) {
-            filename = crypto.createHash('md5').update(Date.now().toString()).digest('hex');
-        }
+        const filename = downloadFilename(headers['content-disposition']);
 
         const dir = reqobj.dir || './';
         if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });

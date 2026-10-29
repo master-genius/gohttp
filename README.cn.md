@@ -159,7 +159,7 @@ await hcli.download('https://cdn.example.com/files/report.pdf', {
 });
 ```
 
-*   文件名取自 `Content-Disposition` 响应头，没有则用 MD5 作为文件名。文件已存在时不会覆盖，而是加上 `<时间戳>-` 前缀。
+*   文件名取自 `Content-Disposition` 响应头，没有则用 MD5 作为文件名。服务端给的名字只取最后一段（`../x`、`a/b`、`..\x` 都只保留 `x`、`b`、`x`），文件始终写在 `dir` 里；取不出可用名字（空、`.`、`..`）时同样用 MD5 名。文件已存在时不会覆盖，而是加上 `<时间戳>-` 前缀。
 *   Promise 完成时的值是 `true`（不返回保存路径）；状态码 `>= 400` 时以 `Download failed: <状态码>` 拒绝。
 *   `timeout` 与普通请求相同：这么长时间没有收到数据即超时（默认 35 秒，`0` 表示不限制）。超时不会抛异常，而是返回 `{ ok: false, timeout: true, error, status: 0, path }`，其中 `path` 是已下载的半截文件路径（文件还没创建时没有该字段）。
 *   连接中途断开、写文件失败时以错误拒绝。

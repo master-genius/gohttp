@@ -159,7 +159,7 @@ await hcli.download('https://cdn.example.com/files/report.pdf', {
 });
 ```
 
-*   The file name comes from the `Content-Disposition` header; without it an MD5 name is used. If the file already exists, a `<timestamp>-` prefix is added instead of overwriting.
+*   The file name comes from the `Content-Disposition` header; without it an MD5 name is used. Only the last path segment of the server-supplied name is kept (`../x`, `a/b` and `..\x` become `x`, `b` and `x`), so the file always lands inside `dir`; an unusable name (empty, `.`, `..`) also falls back to the MD5 name. If the file already exists, a `<timestamp>-` prefix is added instead of overwriting.
 *   The promise resolves to `true` (the path is not returned) and rejects with `Download failed: <status>` when the status is `>= 400`.
 *   `timeout` works as for normal requests: no data for that long means a timeout (35 seconds by default, `0` disables it). A timeout does not throw; it resolves to `{ ok: false, timeout: true, error, status: 0, path }`, where `path` is the partly downloaded file (absent if the file was not created yet).
 *   A connection that breaks midway, or a failed file write, rejects with the error.
