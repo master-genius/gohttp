@@ -28,7 +28,7 @@ class GoHttp2 {
     this.options = {
       verifyCert: true,
       rejectUnauthorized: true, // 默认安全，verifyCert: true 时改为 false
-      timeout: 15000,
+      timeout: 35000,
       keepalive: true,
       reconnDelay: 1000,
       debug: false,
@@ -465,7 +465,7 @@ class GoHttp2 {
 
     reqobj.path = reqPath;
 
-    if (!reqobj.timeout) reqobj.timeout = 15000;
+    if (!reqobj.timeout) reqobj.timeout = this.options.timeout;
     
     // 自动兼容 upload 语法糖
     if (reqobj.files || reqobj.form) {
