@@ -1,6 +1,8 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const SEMICOLON = 59;
 const EQUALS = 61;
@@ -122,4 +124,25 @@ function downloadFilename(contentDisposition) {
   return name || crypto.createHash('md5').update(Date.now().toString()).digest('hex');
 }
 
-module.exports = { downloadFilename, parseFilename };
+const MAX_CREATE_ATTEMPTS = 1000;
+
+// 在 dir 里新建下载文件，返回已打开的 { fd, path }。
+// 用 'wx'（O_EXCL）创建：判断是否已存在和创建是同一个原子操作，所以并发下载同名文件（含多进程）
+// 不会互相覆盖，也不会顺着已有的（包括悬空的）符号链接写到别处。
+// 重名时先试 <时间戳>-<名字>，仍冲突再加一段随机串，避免同一毫秒内大量冲突时逐个试探。
+function createUniqueFile(dir, filename) {
+  let target = path.join(dir, filename);
+  for (let i = 1; ; i++) {
+    try {
+      return { fd: fs.openSync(target, 'wx'), path: target };
+    } catch (e) {
+      if (e.code !== 'EEXIST' || i >= MAX_CREATE_ATTEMPTS) throw e;
+    }
+    const stamp = Date.now();
+    target = path.join(dir, i === 1
+      ? `${stamp}-${filename}`
+      : `${stamp}-${Math.random().toString(36).slice(2, 8)}-${filename}`);
+  }
+}
+
+module.exports = { downloadFilename, parseFilename, createUniqueFile };

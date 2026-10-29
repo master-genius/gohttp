@@ -7,7 +7,7 @@ const path = require('node:path');
 const { URL, URLSearchParams } = require('node:url');
 const BodyMaker = require('./bodymaker.js');
 const { pickTlsOptions } = require('./tlsopts.js');
-const { downloadFilename } = require('./dlname.js');
+const { downloadFilename, createUniqueFile } = require('./dlname.js');
 
 // --------------------------------------------------------------------------
 // 内部工具函数：替代 fmtpath.js
@@ -363,12 +363,18 @@ class GoHttp {
 
         const filename = downloadFilename(res.headers['content-disposition']);
 
-        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-        
-        targetPath = path.join(dir, filename);
-        if (fs.existsSync(targetPath)) targetPath = path.join(dir, `${Date.now()}-${filename}`);
+        // 创建目录和文件是同步调用，失败要走和写文件失败相同的收尾，不能变成未捕获异常
+        let fd;
+        try {
+          if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+          ({ fd, path: targetPath } = createUniqueFile(dir, filename));
+        } catch (err) {
+          res.on('error', () => {});
+          abort(err, false);
+          return;
+        }
 
-        fileStream = fs.createWriteStream(targetPath);
+        fileStream = fs.createWriteStream(targetPath, { fd });
         
         // 进度条逻辑
         if (opts.progress) {

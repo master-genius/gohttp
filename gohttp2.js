@@ -7,7 +7,7 @@ const { URL, URLSearchParams } = require('node:url');
 const { PassThrough } = require('node:stream');
 const BodyMaker = require('./bodymaker.js');
 const { pickTlsOptions } = require('./tlsopts.js');
-const { downloadFilename } = require('./dlname.js');
+const { downloadFilename, createUniqueFile } = require('./dlname.js');
 
 // --------------------------------------------------------------------------
 // 工具函数
@@ -458,16 +458,20 @@ class GoHttp2 {
         const filename = downloadFilename(headers['content-disposition']);
 
         const dir = reqobj.dir || './';
-        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 
-        // 路径去重逻辑
-        targetPath = path.join(dir, filename);
-        if (fs.existsSync(targetPath)) {
-            // 简单处理：覆盖或者重命名，这里沿用你的重命名逻辑
-             targetPath = path.join(dir, `${Date.now()}-${filename}`);
+        // 创建目录和文件是同步调用，失败要走和写文件失败相同的收尾，不能变成未捕获异常；
+        // 文件用 O_EXCL 创建，重名时自动改名，并发下载同名文件不会互相覆盖
+        let fd;
+        try {
+          if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+          ({ fd, path: targetPath } = createUniqueFile(dir, filename));
+        } catch (err) {
+          req.close();
+          abort(err, false);
+          return;
         }
 
-        fileStream = fs.createWriteStream(targetPath);
+        fileStream = fs.createWriteStream(targetPath, { fd });
         
         // 进度
         if (reqobj.progress) {
